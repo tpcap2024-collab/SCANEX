@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import LoadingScanner from './components/LoadingScanner'
 import './App.css'
 
 const technologies = [
@@ -7,6 +9,10 @@ const technologies = [
 ]
 
 function App() {
+  const [loadingScan, setLoadingScan] = useState(false)
+
+  if (loadingScan) return <LoadingScanner onBack={() => setLoadingScan(false)} />
+
   return (
     <main className="app-shell">
       <header className="app-header">
@@ -26,7 +32,7 @@ function App() {
         <span className="eyebrow">Select operation</span>
         <h2>Choose scan mode</h2>
         <div className="cards">
-          <button type="button" onClick={() => window.alert('Loading Scan will be available in the next step.')}>
+          <button type="button" onClick={() => setLoadingScan(true)}>
             <span className="card-icon" aria-hidden="true">UP</span><span><strong>Loading Scan</strong><small>Scan parts before loading onto the truck</small></span>
           </button>
           <button type="button" onClick={() => window.alert('Unloading Scan will be available in the next step.')}>

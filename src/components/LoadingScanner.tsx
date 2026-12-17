@@ -128,7 +128,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     setPhase('reading')
     setStatus('กำลังอ่านบาร์โค้ดจากภาพในกรอบ')
     let timer: number | undefined
-    let stage: 'barcode' | 'ocr' = 'barcode'
+    const scanProgress: { stage: 'barcode' | 'ocr' } = { stage: 'barcode' }
     const timedOut = new Error('scan-timeout')
     try {
       const image = cropLabel(video, guide)
@@ -137,7 +137,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         if (id !== epoch.current) return null
         const stickerNo = new BrowserMultiFormatOneDReader().decodeFromCanvas(image).getText().trim()
         if (!stickerNo) throw new Error('empty-barcode')
-        stage = 'ocr'
+        scanProgress.stage = 'ocr'
         setStatus('กำลังอ่านรหัสร้าน ครั้งแรกอาจต้องโหลดโมเดล OCR')
         const { createWorker, PSM } = await import('tesseract.js')
         if (id !== epoch.current) return null
@@ -168,13 +168,13 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         : 'อ่านรหัสร้านไม่ได้หรือพบหลายรหัส กรุณาจัดฉลากให้ตรงแล้วสแกนใหม่')
     } catch (error) {
       if (id !== epoch.current) return
-      if (stage === 'ocr' || error === timedOut) {
+      if (scanProgress.stage === 'ocr' || error === timedOut) {
         releaseWorker(workerRef.current)
         workerRef.current = null
       }
       setStatus(error === timedOut
         ? 'อ่านข้อมูลนานเกินไป ตรวจอินเทอร์เน็ตแล้วลองสแกนใหม่'
-        : stage === 'barcode'
+        : scanProgress.stage === 'barcode'
           ? 'อ่านบาร์โค้ดไม่ได้ ให้เห็นเส้นบาร์โค้ดครบและไม่ติดฉลากข้าง ๆ แล้วลองใหม่'
           : 'OCR ยังไม่พร้อม ตรวจอินเทอร์เน็ตแล้วลองสแกนใหม่')
     } finally {

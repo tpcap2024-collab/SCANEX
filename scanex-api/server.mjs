@@ -1,24 +1,29 @@
 import { createServer } from 'node:http'
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { GoogleAuth } from 'google-auth-library'
-import { makeSync, validBatch } from './sync.mjs'
+import { validBatch } from './validate.mjs'
 
-const { SHEET_ID, GOOGLE_SERVICE_ACCOUNT_JSON, SCANEX_SYNC_KEY, SCANEX_ORIGIN } = process.env
-if (!SHEET_ID || !/^[\w-]+$/.test(SHEET_ID) || !GOOGLE_SERVICE_ACCOUNT_JSON || !SCANEX_SYNC_KEY || SCANEX_SYNC_KEY.length < 24 || !SCANEX_ORIGIN) {
-  throw new Error('Configure SHEET_ID, GOOGLE_SERVICE_ACCOUNT_JSON, SCANEX_SYNC_KEY (24+ characters), SCANEX_ORIGIN')
+const { SCANEX_GAS_URL, SCANEX_GAS_SECRET, SCANEX_SYNC_KEY, SCANEX_ORIGIN } = process.env
+if (!SCANEX_GAS_URL || !SCANEX_GAS_SECRET || SCANEX_GAS_SECRET.length < 24 || !SCANEX_SYNC_KEY || SCANEX_SYNC_KEY.length < 24 || !SCANEX_ORIGIN) {
+  throw new Error('Configure SCANEX_GAS_URL, SCANEX_GAS_SECRET, SCANEX_SYNC_KEY and SCANEX_ORIGIN')
 }
+const gasUrl = new URL(SCANEX_GAS_URL)
+if (gasUrl.origin !== 'https://script.google.com' || !/^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(gasUrl.pathname) || gasUrl.search || gasUrl.hash || gasUrl.username || gasUrl.password) throw new Error('Use the Apps Script /exec deployment URL')
 const origin = new URL(SCANEX_ORIGIN).origin
-const credentials = JSON.parse(GOOGLE_SERVICE_ACCOUNT_JSON)
-if (credentials.type !== 'service_account' || !credentials.client_email || !credentials.private_key) throw new Error('Invalid service account configuration')
-const auth = new GoogleAuth({ credentials, scopes: ['https://www.googleapis.com/auth/spreadsheets'] })
-const client = await auth.getClient()
-const valuesUrl = `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/${encodeURIComponent('LOADING_OCR_TEST!A:D')}`
-const sync = makeSync(
-  async () => (await client.request({ url: valuesUrl, timeout: 20000, retry: false })).data.values ?? [],
-  async values => {
-    await client.request({ url: `${valuesUrl}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, method: 'POST', data: { values }, timeout: 20000, retry: false })
-  },
-)
+async function sync(rows) {
+  const response = await fetch(gasUrl, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ secret: SCANEX_GAS_SECRET, rows }),
+    redirect: 'follow', signal: AbortSignal.timeout(45000),
+  })
+  if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error('Apps Script did not return JSON; check deployment access')
+  const data = await response.json()
+  if (data.ok !== true || !Array.isArray(data.acceptedIds)) {
+    const code = typeof data.error === 'string' && /^[a-z_]{1,40}$/.test(data.error) ? data.error : 'invalid_response'
+    throw new Error(code)
+  }
+  const requested = new Set(rows.map(row => row.id))
+  return { acceptedIds: [...new Set(data.acceptedIds.filter(id => requested.has(id)))] }
+}
 const hash = value => createHash('sha256').update(value).digest()
 const expected = hash(`Bearer ${SCANEX_SYNC_KEY}`)
 let active = 0
@@ -54,7 +59,7 @@ createServer(async (req, res) => {
     const result = await sync(body.rows)
     return send(result.acceptedIds.length ? 200 : 409, result)
   } catch (error) {
-    console.error('Loading sync failed', error?.response?.status ?? error?.name ?? 'unknown')
+    console.error('Loading sync failed', error?.message ?? 'unknown')
     return send(502, { error: 'sheet_write_not_confirmed' })
   } finally { active-- }
 }).listen(Number(process.env.PORT ?? 10000), '0.0.0.0')

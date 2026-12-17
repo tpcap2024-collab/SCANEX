@@ -3,7 +3,15 @@ import type { Worker } from 'tesseract.js'
 import './LoadingScanner.css'
 
 type Reading = { dealerCode: string; partNo: string; ocrText: string }
-type TestRow = { id: string; dealerCode: string; partNo: string }
+type TestRow = { id: string; dealerCode: string; partNo: string; scannedAt: string; synced: boolean }
+const queueKey = 'scanex.loading.ocr-test.v1'
+const apiBase = ((import.meta as ImportMeta & { env?: { VITE_SCANEX_API_URL?: string } }).env?.VITE_SCANEX_API_URL ?? '').trim().replace(/\/+$/, '')
+function loadRows(): TestRow[] {
+  try {
+    const data: unknown = JSON.parse(localStorage.getItem(queueKey) ?? '[]')
+    return Array.isArray(data) ? data.filter(row => row && ['id', 'dealerCode', 'partNo', 'scannedAt'].every(key => typeof row[key] === 'string') && typeof row.synced === 'boolean') : []
+  } catch { return [] }
+}
 
 type Phase = 'off' | 'opening' | 'ready' | 'reading'
 
@@ -146,7 +154,13 @@ function cameraError(error: unknown) {
 export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const audioRef = useRef<AudioContext | null>(null)
-  const [rows, setRows] = useState<TestRow[]>([])
+  const [rows, setRows] = useState<TestRow[]>(loadRows)
+  const rowsRef = useRef(rows)
+  const syncBusy = useRef(false)
+  const [syncing, setSyncing] = useState(false)
+  const [syncKey, setSyncKey] = useState('')
+  const [syncStatus, setSyncStatus] = useState('')
+  const pending = rows.filter(row => !row.synced).length
   const photoInputRef = useRef<HTMLInputElement>(null)
   const guideRef = useRef<HTMLDivElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -209,6 +223,44 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       tone.start()
       tone.stop(audio.currentTime + 0.12)
     } catch { /* Do not discard a successful scan if sound fails. */ }
+  }
+
+  function saveRows(next: TestRow[]) {
+    localStorage.setItem(queueKey, JSON.stringify(next))
+    rowsRef.current = next
+    setRows(next)
+  }
+
+  async function syncRows() {
+    if (!apiBase || !syncKey.trim() || syncBusy.current) return
+    const batch = rowsRef.current.filter(row => !row.synced).slice(0, 100)
+    if (!batch.length) return
+    syncBusy.current = true
+    setSyncing(true)
+    setSyncStatus('กำลังส่งไป Google Sheets…')
+    try {
+      const response = await fetch(`${apiBase}/api/loading-ocr-sync`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${syncKey.trim()}` },
+        body: JSON.stringify({ rows: batch.map(({ id, partNo, dealerCode, scannedAt }) => ({ id, partNo, dealerCode, scannedAt })) }),
+        signal: AbortSignal.timeout(60000),
+      })
+      if (response.status === 401) throw new Error('Sync key ไม่ถูกต้อง')
+      if (!response.ok) throw new Error(`ส่งไม่สำเร็จ (${response.status})`)
+      const data: { acceptedIds?: unknown } = await response.json()
+      if (!Array.isArray(data.acceptedIds)) throw new Error('API ไม่ยืนยันรายการ')
+      const ids = new Set(data.acceptedIds)
+      const confirmed = batch.filter(row => ids.has(row.id))
+      if (!confirmed.length) throw new Error('ไม่มีรายการที่ได้รับการยืนยัน')
+      const accepted = new Set(confirmed.map(row => row.id))
+      const next = rowsRef.current.map(row => accepted.has(row.id) ? { ...row, synced: true } : row)
+      saveRows(next)
+      setSyncStatus(`ส่งแล้ว ${confirmed.length} รายการ · รอส่ง ${next.filter(row => !row.synced).length} รายการ`)
+    } catch (error) {
+      setSyncStatus(`${error instanceof Error ? error.message : 'ส่งไม่สำเร็จ'} · คิวยังอยู่ กด Sync ใหม่ได้`)
+    } finally {
+      syncBusy.current = false
+      setSyncing(false)
+    }
   }
 
   async function openCamera() {
@@ -321,8 +373,10 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         setStatus('\u0e2d\u0e48\u0e32\u0e19\u0e44\u0e21\u0e48\u0e04\u0e23\u0e1a: \u0e25\u0e2d\u0e07\u0e43\u0e0a\u0e49\u0e23\u0e39\u0e1b\u0e17\u0e35\u0e48\u0e40\u0e2b\u0e47\u0e19\u0e09\u0e25\u0e32\u0e01\u0e02\u0e32\u0e27\u0e41\u0e19\u0e27\u0e19\u0e2d\u0e19\u0e43\u0e1a\u0e40\u0e14\u0e35\u0e22\u0e27\u0e0a\u0e31\u0e14\u0e46')
         return
       }
-      const row = { id: crypto.randomUUID(), dealerCode: reading.dealerCode, partNo: reading.partNo }
-      setRows(previous => [...previous, row])
+      const row: TestRow = { id: crypto.randomUUID(), dealerCode: reading.dealerCode, partNo: reading.partNo,
+        scannedAt: new Date().toISOString(), synced: false }
+      try { saveRows([...rowsRef.current, row]) }
+      catch { setStatus('บันทึกคิวในเครื่องไม่ได้ กรุณาลองใหม่'); return }
       setStatus('OCR successful. Ready for the next sticker.')
       beep()
     } catch (error) {
@@ -382,9 +436,15 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       </dl>}
       <section aria-label="OCR test results">
         <h2>OCR test ({rows.length})</h2>
-        <p>โหมดทดสอบ: ไม่ Sync และไม่แก้คิวเดิม</p>
+          <p>รอส่ง {pending} รายการ</p>
+          {apiBase ? <label>Sync key <input type="password" autoComplete="off" value={syncKey}
+            onChange={(event: { currentTarget: HTMLInputElement }) => setSyncKey(event.currentTarget.value)} /></label>
+            : <p>ยังไม่ได้ตั้งค่า VITE_SCANEX_API_URL</p>}
+          <button type="button" disabled={!apiBase || !syncKey.trim() || !pending || syncing}
+            onClick={() => void syncRows()}>{syncing ? 'กำลังส่ง…' : 'Sync'}</button>
+          <p role="status">{syncStatus}</p>
         <ol style={{ paddingInlineStart: 24, overflowWrap: 'anywhere' }}>
-          {rows.map(row => <li key={row.id}>{row.partNo} | {row.dealerCode}</li>)}
+          {rows.map(row => <li key={row.id}>{row.partNo} | {row.dealerCode} | {row.synced ? 'ส่งแล้ว' : 'รอส่ง'}</li>)}
         </ol>
       </section>
       {result?.ocrText !== undefined && (!result.dealerCode || !result.partNo) && (
@@ -395,7 +455,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
           </p>
         </details>
       )}
-      <p className="scanex-loading__note">ทดสอบอ่านข้อมูลเท่านั้น ไม่บันทึกผลหรือภาพ และยังไม่ตรวจร้านกับแผนเที่ยว</p>
+      <p className="scanex-loading__note">ทดสอบบันทึก Part No. และ Dealer Code เท่านั้น ไม่ส่งภาพและยังไม่ตรวจร้านกับแผนเที่ยว</p>
     </main>
   )
 }

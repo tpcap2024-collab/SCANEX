@@ -12,7 +12,7 @@ const credentials = JSON.parse(GOOGLE_SERVICE_ACCOUNT_JSON)
 if (credentials.type !== 'service_account' || !credentials.client_email || !credentials.private_key) throw new Error('Invalid service account configuration')
 const auth = new GoogleAuth({ credentials, scopes: ['https://www.googleapis.com/auth/spreadsheets'] })
 const client = await auth.getClient()
-const valuesUrl = `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/${encodeURIComponent('SCAN_ITEMS!A:F')}`
+const valuesUrl = `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/${encodeURIComponent('LOADING_OCR_TEST!A:D')}`
 const sync = makeSync(
   async () => (await client.request({ url: valuesUrl, timeout: 20000, retry: false })).data.values ?? [],
   async values => {
@@ -28,7 +28,7 @@ createServer(async (req, res) => {
     res.end(JSON.stringify(data))
   }
   if (req.url === '/health' && req.method === 'GET') return send(200, { ok: true })
-  if (req.url !== '/api/loading-sync') return send(404, { error: 'not_found' })
+  if (req.url !== '/api/loading-ocr-sync') return send(404, { error: 'not_found' })
   if (req.headers.origin !== origin) return send(403, { error: 'origin_not_allowed' })
   res.setHeader('Access-Control-Allow-Origin', origin)
   res.setHeader('Vary', 'Origin')

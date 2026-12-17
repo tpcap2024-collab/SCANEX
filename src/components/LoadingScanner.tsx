@@ -85,6 +85,7 @@ function cameraError(error: unknown) {
 
 export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
+  const successDialogRef = useRef<HTMLDialogElement>(null)
   const photoInputRef = useRef<HTMLInputElement>(null)
   const guideRef = useRef<HTMLDivElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -119,6 +120,16 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       cleanup()
     }
   }, [])
+
+  useEffect(() => {
+    const dialog = successDialogRef.current
+    if (!dialog) return
+    if (result?.stickerNo && result.dealerCode) {
+      if (!dialog.open) dialog.showModal()
+    } else if (dialog.open) {
+      dialog.close()
+    }
+  }, [result])
 
   async function openCamera() {
     if (busy.current || streamRef.current) return
@@ -227,6 +238,11 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         timer = window.setTimeout(() => reject(timedOut), 45000)
       })])
       if (id !== epoch.current || !reading) return
+      if (reading.stickerNo && reading.dealerCode) {
+        streamRef.current?.getTracks().forEach(track => track.stop())
+        streamRef.current = null
+        if (video) video.srcObject = null
+      }
       setResult(reading)
       setStatus(reading.dealerCode && !reading.stickerNo
         ? 'อ่านรหัสร้านได้ แต่ไม่พบบาร์โค้ด'
@@ -264,6 +280,20 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     <main className="scanex-loading" lang="th">
       <button type="button" className="scanex-loading__back" onClick={onBack}>กลับหน้าหลัก / ปิดกล้อง</button>
       <h1>Loading Scan</h1>
+      <dialog
+        ref={successDialogRef}
+        aria-labelledby="scanex-success-title"
+        style={{ width: 'min(28rem, calc(100% - 2rem))', boxSizing: 'border-box', border: '1px solid #426785', borderRadius: 16, padding: 20, background: '#102b45', color: '#fff' }}
+      >
+        <h2 id="scanex-success-title">สแกนสำเร็จ</h2>
+        <dl className="scanex-loading__result">
+          <dt>Sticker No.</dt><dd>{result?.stickerNo}</dd>
+          <dt>Dealer Code</dt><dd>{result?.dealerCode}</dd>
+        </dl>
+        <button type="button" onClick={() => successDialogRef.current?.close()}>
+          ตกลง
+        </button>
+      </dialog>
       <p>POC: Sticker No. / Dealer Code / Route | 1 sticker per image. Crop to the sticker edges before selecting a photo. Align all four sticker edges with the camera guide.</p>
       <div className="scanex-loading__stage" hidden={phase === 'off' || (phase === 'reading' && !streamRef.current)}>
         <video ref={videoRef} autoPlay muted playsInline aria-label="ภาพจากกล้องหลัง" />

@@ -277,7 +277,17 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         try {
           const { BrowserMultiFormatOneDReader } = await import('@zxing/browser')
           if (id !== epoch.current) return null
-          stickerNo = new BrowserMultiFormatOneDReader().decodeFromCanvas(stickerRegion(image, [0.035, 0.69, 0.55, 0.965], 0)).getText().trim()
+          const reader = new BrowserMultiFormatOneDReader()
+          // Keep the original crop first; try a wider band on the same sticker only.
+          const bands = [[0.035, 0.69, 0.55, 0.965], [0.035, 0.73, 0.585, 0.93]] as const
+          for (const band of bands) {
+            try {
+              stickerNo = reader.decodeFromCanvas(stickerRegion(image, band, 0)).getText().trim()
+              if (stickerNo) break
+            } catch {
+              // A long barcode can reach the right edge of the first crop.
+            }
+          }
           if (!stickerNo && !file) throw new Error('empty-barcode')
         } catch (error) {
           if (!file) throw error

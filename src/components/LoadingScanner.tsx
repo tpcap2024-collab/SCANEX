@@ -205,6 +205,9 @@ async function readOcrField(worker: Worker, crop: HTMLCanvasElement, parse: (tex
   return { value, raw: `${first.text.trim()} | retry: ${retry.text.trim()}`, conflict }
 }
 
+// Camera retries per tap before asking the user to adjust the label.
+const cameraAttempts = 6
+
 function releaseWorker(worker: Worker | null) {
   if (worker) void worker.terminate().catch(() => undefined)
 }
@@ -388,16 +391,16 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     busy.current = true
     setResult(null)
     setPhase('reading')
-    setStatus('Reading label...')
+    setStatus('กำลังอ่านฉลาก…')
     let timer: number | undefined
     const scanProgress: { stage: 'image' | 'ocr' } = { stage: 'image' }
     const timedOut = new Error('scan-timeout')
     try {
       const run = async () => {
-        const image = file ? await photoCanvas(file) : video && guide ? cropLabel(video, guide) : null
-        if (id !== epoch.current || !image) return null
+        const first = file ? await photoCanvas(file) : video && guide ? cropLabel(video, guide) : null
+        if (id !== epoch.current || !first) return null
         scanProgress.stage = 'ocr'
-        setStatus('Reading Part No. and Dealer Code...')
+        setStatus('กำลังอ่าน Part No. และ Dealer Code…')
         const { createWorker, PSM } = await import('tesseract.js')
         if (id !== epoch.current) return null
         let worker = workerRef.current
@@ -411,28 +414,48 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
           await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
         }
         if (id !== epoch.current) return null
-        const label = file ? findPhotoLabel(image) : image
-        const ratio = image.width / image.height
-        const candidates = label && label !== image && ratio >= 2.6 && ratio <= 3.35 ? [label, image] : label ? [label] : []
+        const ocrWorker = worker
+        const active = () => id === epoch.current
+        // Read one image: a detected label first, then the guide/photo crop as fallback.
+        const readImage = async (image: HTMLCanvasElement): Promise<Reading | null> => {
+          const label = findPhotoLabel(image)
+          const ratio = image.width / image.height
+          const candidates = label && (!file || (ratio >= 2.6 && ratio <= 3.35)) ? [label, image] : label ? [label] : file ? [] : [image]
+          let best: Reading = { dealerCode: '', partNo: '', ocrText: '' }
+          for (const candidate of candidates) {
+            await ocrWorker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
+            if (!active()) return null
+            const dealer = await readOcrField(ocrWorker, stickerRegion(candidate, [0.55, 0.39, 0.78, 0.565], 348), parseDealer, active)
+            if (!dealer || !active()) return null
+            const part = await readOcrField(ocrWorker, stickerRegion(candidate, candidate === image ? [0.052, 0.389, 0.405, 0.556] : [0.025, 0.35, 0.43, 0.54], 460), parsePart, active)
+            if (!part || !active()) return null
+            const reading: Reading = { dealerCode: dealer.value, partNo: part.value,
+              ocrText: `Dealer: ${dealer.raw}\nPart: ${part.raw}`.slice(0, 500), conflict: dealer.conflict || part.conflict }
+            if (reading.conflict) return reading
+            if (reading.dealerCode && reading.partNo) return reading
+            if (!best.ocrText || reading.dealerCode || reading.partNo) best = reading
+          }
+          return best
+        }
+        // One tap on camera = several fresh frames until a complete, consistent reading.
+        const attempts = file ? 1 : cameraAttempts
         let best: Reading = { dealerCode: '', partNo: '', ocrText: '' }
-        for (const candidate of candidates) {
-          await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
-          if (id !== epoch.current) return null
-          const active = () => id === epoch.current
-          const dealer = await readOcrField(worker, stickerRegion(candidate, [0.55, 0.39, 0.78, 0.565], 348), parseDealer, active)
-          if (!dealer || !active()) return null
-          const part = await readOcrField(worker, stickerRegion(candidate, candidate === image ? [0.052, 0.389, 0.405, 0.556] : [0.025, 0.35, 0.43, 0.54], 460), parsePart, active)
-          if (!part || !active()) return null
-          const reading: Reading = { dealerCode: dealer.value, partNo: part.value,
-            ocrText: `Dealer: ${dealer.raw}\nPart: ${part.raw}`.slice(0, 500), conflict: dealer.conflict || part.conflict }
-          if (reading.conflict) return reading
-          if (reading.dealerCode && reading.partNo) return reading
-          if (!best.ocrText || reading.dealerCode || reading.partNo) best = reading
+        for (let attempt = 1; attempt <= attempts; attempt++) {
+          if (attempt > 1) {
+            setStatus(`กำลังลองอ่านอีกครั้ง (${attempt}/${attempts}) ถือกล้องนิ่ง ๆ`)
+            await new Promise(resolve => window.setTimeout(resolve, 250))
+            if (!active() || !video || !guide || !streamRef.current) return best.ocrText ? best : null
+          }
+          const image = attempt === 1 ? first : cropLabel(video!, guide!)
+          const reading = await readImage(image)
+          if (!reading || !active()) return null
+          if (!reading.conflict && reading.dealerCode && reading.partNo) return reading
+          if (!best.ocrText || reading.conflict || reading.dealerCode || reading.partNo) best = reading
         }
         return best
       }
       const reading = await Promise.race([run(), new Promise<never>((_, reject) => {
-        timer = window.setTimeout(() => reject(timedOut), 45000)
+        timer = window.setTimeout(() => reject(timedOut), file ? 45000 : 70000)
       })])
       if (id !== epoch.current || !reading) return
       setResult(reading)
@@ -441,14 +464,14 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         return
       }
       if (!reading.dealerCode || !reading.partNo) {
-        setStatus('อ่านไม่ครบและยังไม่บันทึก ลองถือกล้องให้นิ่ง ขยับหลบแสงสะท้อน และให้เห็นฉลากแนวนอนครบทั้งใบ')
+        setStatus('ลองแล้วยังอ่านไม่ครบ ยังไม่บันทึก ขยับกล้องให้ฉลากใหญ่ขึ้นในกรอบ หลบแสงสะท้อน แล้วกดสแกนอีกครั้ง')
         return
       }
       const row: TestRow = { id: crypto.randomUUID(), dealerCode: reading.dealerCode, partNo: reading.partNo,
         scannedAt: new Date().toISOString(), synced: false }
       try { saveRows([...rowsRef.current, row]) }
       catch { setStatus('บันทึกคิวในเครื่องไม่ได้ กรุณาลองใหม่'); return }
-      setStatus('OCR successful. Ready for the next sticker.')
+      setStatus('สแกนสำเร็จ พร้อมสแกนใบถัดไป')
       beep()
     } catch (error) {
       if (id !== epoch.current) return

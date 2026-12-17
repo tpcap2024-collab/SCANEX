@@ -27,6 +27,22 @@ function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
   return canvas
 }
 
+async function photoCanvas(file: File) {
+  const bitmap = await createImageBitmap(file)
+  try {
+    const scale = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('image-canvas-unavailable')
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    return canvas
+  } finally {
+    bitmap.close()
+  }
+}
+
 function dealerCodes(text: string) {
   const normalized = text.normalize('NFKC').toUpperCase()
   // Allow OCR to insert spaces between digits or before the final letter.
@@ -49,6 +65,7 @@ function cameraError(error: unknown) {
 
 export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
+  const photoInputRef = useRef<HTMLInputElement>(null)
   const guideRef = useRef<HTMLDivElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const workerRef = useRef<Worker | null>(null)
@@ -121,11 +138,17 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     }
   }
 
-  async function scan() {
+  async function scan(file?: File) {
     const video = videoRef.current
     const guide = guideRef.current
-    if (busy.current || !streamRef.current || !video || !guide) return
-    if (video.readyState < 2) {
+    if (busy.current) return
+    if (file && (file.size === 0 || file.size > 15 * 1024 * 1024)) {
+      setResult(null)
+      setStatus('เลือกรูปภาพขนาดไม่เกิน 15 MB')
+      return
+    }
+    if (!file && (!streamRef.current || !video || !guide)) return
+    if (!file && video && video.readyState < 2) {
       setStatus('กล้องยังไม่พร้อม ลองกดสแกนอีกครั้ง')
       return
     }
@@ -135,15 +158,24 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     setPhase('reading')
     setStatus('กำลังอ่านบาร์โค้ดจากภาพในกรอบ')
     let timer: number | undefined
-    const scanProgress: { stage: 'barcode' | 'ocr' } = { stage: 'barcode' }
+    const scanProgress: { stage: 'image' | 'barcode' | 'ocr' } = { stage: file ? 'image' : 'barcode' }
     const timedOut = new Error('scan-timeout')
     try {
-      const image = cropLabel(video, guide)
       const run = async () => {
-        const { BrowserMultiFormatOneDReader } = await import('@zxing/browser')
+        const image = file ? await photoCanvas(file) : video && guide ? cropLabel(video, guide) : null
+        if (id !== epoch.current || !image) return null
+        scanProgress.stage = 'barcode'
+        let stickerNo = ''
+        try {
+          const { BrowserMultiFormatOneDReader } = await import('@zxing/browser')
+          if (id !== epoch.current) return null
+          stickerNo = new BrowserMultiFormatOneDReader().decodeFromCanvas(image).getText().trim()
+          if (!stickerNo && !file) throw new Error('empty-barcode')
+        } catch (error) {
+          if (!file) throw error
+          // A photo can be used to test OCR even when no barcode is visible.
+        }
         if (id !== epoch.current) return null
-        const stickerNo = new BrowserMultiFormatOneDReader().decodeFromCanvas(image).getText().trim()
-        if (!stickerNo) throw new Error('empty-barcode')
         scanProgress.stage = 'ocr'
         setResult({ stickerNo, dealerCode: '' })
         setStatus('กำลังอ่านรหัสร้าน ครั้งแรกอาจต้องโหลดโมเดล OCR')
@@ -173,7 +205,9 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       })])
       if (id !== epoch.current || !reading) return
       setResult(reading)
-      setStatus(reading.dealerCode
+      setStatus(reading.dealerCode && !reading.stickerNo
+        ? 'อ่านรหัสร้านได้ แต่ไม่พบบาร์โค้ด'
+        : reading.dealerCode
         ? 'อ่านได้สองค่าแล้ว ตรวจเทียบกับฉลากจริงก่อนสแกนใบถัดไป'
         : 'อ่านรหัสร้านไม่ได้หรือพบหลายรหัส กรุณาจัดฉลากให้ตรงแล้วสแกนใหม่')
     } catch (error) {
@@ -184,7 +218,9 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       }
       setStatus(error === timedOut
         ? 'อ่านข้อมูลนานเกินไป ตรวจอินเทอร์เน็ตแล้วลองสแกนใหม่'
-        : scanProgress.stage === 'barcode'
+        : scanProgress.stage === 'image'
+          ? 'เปิดรูปไม่ได้ ลองเลือก JPG, PNG หรือ WebP'
+          : scanProgress.stage === 'barcode'
           ? 'อ่านบาร์โค้ดไม่ได้ ให้เห็นเส้นบาร์โค้ดครบและไม่ติดฉลากข้าง ๆ แล้วลองใหม่'
           : 'OCR ยังไม่พร้อม ตรวจอินเทอร์เน็ตแล้วลองสแกนใหม่')
     } finally {
@@ -192,7 +228,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       if (id === epoch.current) {
         epoch.current += 1
         busy.current = false
-        setPhase('ready')
+        setPhase(streamRef.current ? 'ready' : 'off')
       }
     }
   }
@@ -202,7 +238,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       <button type="button" className="scanex-loading__back" onClick={onBack}>กลับหน้าหลัก / ปิดกล้อง</button>
       <h1>Loading Scan</h1>
       <p>POC ฉลากขาวใบเล็กบนลังพลาสติก วางฉลากแนวนอนให้เห็นบาร์โค้ดและรหัสร้านในกรอบเดียว</p>
-      <div className="scanex-loading__stage" hidden={phase === 'off'}>
+      <div className="scanex-loading__stage" hidden={phase === 'off' || (phase === 'reading' && !streamRef.current)}>
         <video ref={videoRef} autoPlay muted playsInline aria-label="ภาพจากกล้องหลัง" />
         <div ref={guideRef} className="scanex-loading__guide" aria-hidden="true" />
       </div>
@@ -210,8 +246,25 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       {phase === 'off'
         ? <button type="button" onClick={() => void openCamera()}>เปิดกล้องหลัง</button>
         : <button type="button" disabled={phase !== 'ready'} onClick={() => void scan()}>{phase === 'reading' ? 'กำลังอ่าน…' : result ? 'สแกนใหม่' : 'สแกนฉลาก'}</button>}
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        hidden
+        onChange={(event: { currentTarget: HTMLInputElement }) => {
+          const input = event.currentTarget
+          const file = input.files?.[0]
+          input.value = ''
+          if (file) void scan(file)
+        }}
+      />
+      <button
+        type="button"
+        disabled={phase === 'opening' || phase === 'reading'}
+        onClick={() => photoInputRef.current?.click()}
+      >เลือกรูปฉลากจากแกลเลอรี</button>
       {result && <dl className="scanex-loading__result">
-        <dt>Sticker No. จาก Barcode</dt><dd>{result.stickerNo}</dd>
+        <dt>Sticker No. จาก Barcode</dt><dd>{result.stickerNo || 'ไม่พบบาร์โค้ด'}</dd>
         <dt>Dealer Code จาก OCR</dt><dd>{result.dealerCode || 'ยังยืนยันไม่ได้'}</dd>
       </dl>}
       {result?.ocrText !== undefined && !result.dealerCode && (

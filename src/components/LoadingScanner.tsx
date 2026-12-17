@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
 import './LoadingScanner.css'
 
-type Reading = { stickerNo: string; dealerCode: string }
+type Reading = { stickerNo: string; dealerCode: string; ocrText?: string }
 type Phase = 'off' | 'opening' | 'ready' | 'reading'
 
 function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
@@ -25,6 +25,13 @@ function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
   if (!ctx) throw new Error('อุปกรณ์นี้ไม่สามารถอ่านภาพจากกล้องได้')
   ctx.drawImage(video, x, y, w, h, 0, 0, canvas.width, canvas.height)
   return canvas
+}
+
+function dealerCodes(text: string) {
+  const normalized = text.normalize('NFKC').toUpperCase()
+  // Allow OCR to insert spaces between digits or before the final letter.
+  const matches = normalized.match(/\b[0-9](?:[ \t]*[0-9]){4}[ \t]*[A-Z]\b/g) ?? []
+  return [...new Set(matches.map((code) => code.replace(/[ \t]/g, '')))]
 }
 
 function releaseWorker(worker: Worker | null) {
@@ -138,6 +145,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         const stickerNo = new BrowserMultiFormatOneDReader().decodeFromCanvas(image).getText().trim()
         if (!stickerNo) throw new Error('empty-barcode')
         scanProgress.stage = 'ocr'
+        setResult({ stickerNo, dealerCode: '' })
         setStatus('กำลังอ่านรหัสร้าน ครั้งแรกอาจต้องโหลดโมเดล OCR')
         const { createWorker, PSM } = await import('tesseract.js')
         if (id !== epoch.current) return null
@@ -153,10 +161,12 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         }
         if (id !== epoch.current) return null
         const { data: { text } } = await worker.recognize(image)
-        // POC accepts the observed format only: five digits plus one Latin letter.
-        const codes = [...new Set(text.normalize('NFKC').toUpperCase().match(/\b[0-9]{5}[A-Z]\b/g) ?? [])]
-        if (codes.length !== 1) return { stickerNo, dealerCode: '' }
-        return { stickerNo, dealerCode: codes[0] }
+        const codes = dealerCodes(text)
+        return {
+          stickerNo,
+          dealerCode: codes.length === 1 ? codes[0] : '',
+          ocrText: text.trim().slice(0, 500),
+        }
       }
       const reading = await Promise.race([run(), new Promise<never>((_, reject) => {
         timer = window.setTimeout(() => reject(timedOut), 45000)
@@ -204,6 +214,14 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         <dt>Sticker No. จาก Barcode</dt><dd>{result.stickerNo}</dd>
         <dt>Dealer Code จาก OCR</dt><dd>{result.dealerCode || 'ยังยืนยันไม่ได้'}</dd>
       </dl>}
+      {result?.ocrText !== undefined && !result.dealerCode && (
+        <details open>
+          <summary>OCR</summary>
+          <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            {result.ocrText || '(no text detected)'}
+          </p>
+        </details>
+      )}
       <p className="scanex-loading__note">ทดสอบอ่านข้อมูลเท่านั้น ไม่บันทึกผลหรือภาพ และยังไม่ตรวจร้านกับแผนเที่ยว</p>
     </main>
   )

@@ -1,32 +1,39 @@
 :root { font-family: system-ui, sans-serif; color: #eaf2ff; background: #0a1424; }
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100vh; background: radial-gradient(ellipse at top right, #0b2c43, #0a1424 55%); }
-.app-shell { max-width: 1160px; margin: auto; padding: clamp(16px, 4vw, 40px); }
-.app-header { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
-.app-header img { width: clamp(44px, 10vw, 64px); height: auto; border-radius: 15px; }
-.app-header h1 { margin: 0; font-size: 1.4rem; letter-spacing: .06em; }
-.app-header p { margin: 3px 0 0; color: #a7bdd8; font-size: .75rem; }
-.badge { display: inline-block; border: 1px solid #2b6179; border-radius: 999px; padding: 5px 10px; color: #67e6ff; font-size: .68rem; font-weight: 800; }
-.app-header .badge { margin-left: auto; }
-.hero { border: 1px solid #224465; border-radius: 24px; padding: clamp(20px, 5vw, 48px); background: linear-gradient(120deg, #0c2c57, #0a182a 90%); }
-.eyebrow { color: #4cddff; text-transform: uppercase; letter-spacing: .13em; font-weight: 800; font-size: .73rem; }
-.hero h2 { margin: 12px 0; color: white; font-size: clamp(2.1rem, 6vw, 4.1rem); line-height: 1; letter-spacing: -.045em; }
-.hero p { max-width: 590px; color: #b7c9df; line-height: 1.6; }
-.flow { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; max-width: 570px; margin-top: 24px; }
-.flow div { display: grid; gap: 5px; text-align: center; border: 1px solid #26466a; border-radius: 12px; background: #091a31; padding: 10px 4px; font-size: .73rem; overflow-wrap: anywhere; }
-.flow strong { color: #56e1ff; }
-.operations { margin-top: 32px; }
-.operations h2 { margin: 5px 0 16px; }
-.cards, .technology { display: grid; gap: 12px; }
-.cards button { display: flex; align-items: center; gap: 14px; padding: 18px; border: 1px solid #254669; border-radius: 18px; background: #0d2b50; color: #fff; font: inherit; text-align: left; cursor: pointer; min-height: 104px; }
-.cards button:nth-child(2) { background: #0b3039; border-color: #235154; }
-.cards button:focus-visible { outline: 3px solid #62e5ff; outline-offset: 3px; }
-.card-icon { flex: 0 0 50px; display: grid; place-items: center; height: 50px; border-radius: 12px; background: #12466a; color: #70ebff; font-size: .68rem; font-weight: 900; }
-.cards button:nth-child(2) .card-icon { background: #155050; color: #78ebc3; }
-.cards strong { display: block; font-size: 1.15rem; }
 small { display: block; margin-top: 5px; color: #b0c2d8; }
-.technology { margin-top: 22px; }
-.technology > div { padding: 14px; background: #0e2035; border: 1px solid #243b55; border-radius: 14px; }
-.technology .badge { margin-top: 10px; }
 footer { margin-top: 24px; color: #a7bdd8; font-size: .75rem; }
-@media (min-width: 680px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } .technology { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+.scanex-home { width: min(100%, 620px); margin-inline: auto; padding: 22px clamp(14px, 4vw, 28px) max(24px, env(safe-area-inset-bottom)); color: #f4f8ff; }
+.scanex-home__header { display: flex; align-items: center; gap: 12px; margin-bottom: clamp(24px, 6vw, 40px); }
+.scanex-home__header img { width: clamp(44px, 12vw, 56px); height: auto; border-radius: 14px; flex: none; }
+.scanex-home__brand { flex: 1; min-width: 0; }
+.scanex-home__brand h1 { margin: 0; font-size: clamp(1.25rem, 5vw, 1.65rem); letter-spacing: .06em; line-height: 1.2; }
+.scanex-home__brand p { margin: 3px 0 0; color: #b7c9df; font-size: .78rem; line-height: 1.45; }
+.scanex-home__badge, .scanex-home__soon { flex: none; border: 1px solid #347384; border-radius: 999px; padding: 4px 9px; color: #9af0f6; font-size: .72rem; font-weight: 750; white-space: nowrap; }
+.scanex-home__actions { display: grid; gap: 12px; }
+.scanex-home__intro { margin-bottom: 4px; }
+.scanex-home__intro h2 { margin: 0; font-size: clamp(1.65rem, 6vw, 2.25rem); line-height: 1.25; }
+.scanex-home__intro p { margin: 5px 0 0; color: #b7c9df; font-size: .93rem; }
+.scanex-home__card { display: flex; align-items: center; gap: clamp(8px, 3vw, 16px); min-width: 0; padding: clamp(11px, 3.5vw, 20px); border: 1px solid #365679; border-radius: 18px; background: #10233d; }
+.scanex-home__card--primary { width: 100%; min-height: 94px; background: #0849c9; border-color: #3a78f3; color: #fff; font: inherit; text-align: left; cursor: pointer; }
+.scanex-home__card--primary:active { background: #0c3ca1; }
+.scanex-home__card--planned { min-height: 86px; background: #0c2b37; border-color: #36828c; }
+.scanex-home__icon { display: grid; place-items: center; width: clamp(36px, 11vw, 54px); aspect-ratio: 1; flex: none; border-radius: 12px; color: #a4eff8; background: #153a55; }
+.scanex-home__card--primary .scanex-home__icon { color: #07346d; background: #b7efff; }
+.scanex-home__card--planned .scanex-home__icon { color: #9af0e8; background: #14515a; }
+.scanex-home__label { flex: 1; min-width: 0; }
+.scanex-home__label > strong { display: block; font-size: clamp(1.05rem, 4.5vw, 1.42rem); line-height: 1.35; }
+.scanex-home__label small { margin-top: 2px; color: #c6d9f1; font-size: .8rem; }
+.scanex-home__card > svg { flex: none; }
+.scanex-home__queue, .scanex-home__report { margin-top: 14px; }
+.scanex-home__queue h2, .scanex-home__report h2 { margin: 0; font-size: clamp(.88rem, 3.6vw, 1.08rem); line-height: 1.4; }
+.scanex-home__queue p { margin: 3px 0 0; color: #c6d9f1; font-size: .84rem; }
+.scanex-home__queue p strong { color: #63e3f6; font-size: 1.25rem; }
+.scanex-home__sync { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none; min-height: 44px; padding: 7px 10px; border: 1px solid #48789d; border-radius: 10px; background: #193e61; color: #f0f8ff; font: 700 .8rem system-ui, sans-serif; cursor: pointer; }
+.scanex-home__sync svg { width: 16px; height: 16px; }
+.scanex-home__sync:disabled { background: #24354b; border-color: #40526a; color: #b1bed0; cursor: not-allowed; }
+.scanex-home button:focus-visible { outline: 3px solid #7cf0ff; outline-offset: 3px; }
+.scanex-home__report { background: #112238; }
+.scanex-home__footer { text-align: center; margin-top: 22px; color: #b7c9df; font-style: italic; }
+@media (max-width: 350px) { .scanex-home__queue .scanex-home__icon { display: none; } }

@@ -217,6 +217,19 @@ async function readOcrField(worker: Worker, crop: HTMLCanvasElement, parse: (tex
   return { value, raw: `${first.text.trim()} | retry: ${retry.text.trim()}`, conflict }
 }
 
+// Dealer Code box sits at slightly different positions between label templates.
+// Read the original box first; only if it fails, read a box shifted to the right.
+const dealerBox = [0.55, 0.39, 0.78, 0.565] as const
+const dealerBoxShifted = [0.56, 0.37, 0.86, 0.58] as const
+async function readDealerField(worker: Worker, label: HTMLCanvasElement, active: () => boolean) {
+  const first = await readOcrField(worker, stickerRegion(label, dealerBox, 348), parseDealer, active)
+  if (!first || first.value || first.conflict || !active()) return first
+  const shifted = await readOcrField(worker, stickerRegion(label, dealerBoxShifted, 450), parseDealer, active)
+  if (!shifted) return null
+  const raw = `${first.raw} | shifted: ${shifted.raw}`
+  return shifted.value || shifted.conflict ? { ...shifted, raw } : { ...first, raw }
+}
+
 // Per tap: up to cameraFrames quick label checks, and at most cameraOcrRuns OCR passes.
 const cameraFrames = 20
 const cameraOcrRuns = 3
@@ -444,7 +457,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
           for (const candidate of candidates) {
             await ocrWorker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
             if (!active()) return null
-            const dealer = await readOcrField(ocrWorker, stickerRegion(candidate, [0.55, 0.39, 0.78, 0.565], 348), parseDealer, active)
+            const dealer = await readDealerField(ocrWorker, candidate, active)
             if (!dealer || !active()) return null
             const part = await readOcrField(ocrWorker, stickerRegion(candidate, candidate === image ? [0.052, 0.389, 0.405, 0.556] : [0.025, 0.35, 0.43, 0.54], 460), parsePart, active)
             if (!part || !active()) return null
@@ -461,7 +474,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         const readLabel = async (candidate: HTMLCanvasElement, isGuide: boolean): Promise<Reading | null> => {
           await ocrWorker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
           if (!active()) return null
-          const dealer = await readOcrField(ocrWorker, stickerRegion(candidate, [0.55, 0.39, 0.78, 0.565], 348), parseDealer, active)
+          const dealer = await readDealerField(ocrWorker, candidate, active)
           if (!dealer || !active()) return null
           const part = await readOcrField(ocrWorker, stickerRegion(candidate, isGuide ? [0.052, 0.389, 0.405, 0.556] : [0.025, 0.35, 0.43, 0.54], 460), parsePart, active)
           if (!part || !active()) return null

@@ -62,7 +62,13 @@ async function photoCanvas(file: File) {
 // Find a bright, horizontal label in a downsampled photo. No manual crop required.
 function findLabelBounds(data: Uint8ClampedArray, w: number, h: number): readonly [number, number, number, number] | null {
   const queue = new Int32Array(w * h)
-  for (const threshold of [165, 135, 195]) {
+  // Fixed thresholds first (tested on photos), then thresholds from this frame's own brightness for shaded labels.
+  const histogram = new Uint32Array(256)
+  for (let p = 0; p < data.length; p += 4) histogram[Math.min(data[p], data[p + 1], data[p + 2])]++
+  let seen = 0, p90 = 255
+  for (let v = 0; v < 256; v++) { seen += histogram[v]; if (seen >= w * h * 0.9) { p90 = v; break } }
+  const thresholds = [...new Set([165, 135, 195, p90 - 15, p90 - 30, p90 - 50].map(t => Math.round(t)).filter(t => t >= 60 && t <= 230))]
+  for (const threshold of thresholds) {
     const mask = new Uint8Array(w * h)
     for (let i = 0; i < mask.length; i++) {
       const p = i * 4
@@ -86,7 +92,7 @@ function findLabelBounds(data: Uint8ClampedArray, w: number, h: number): readonl
         if (y + 1 < h) visit(p + w)
       }
       const bw = right - left + 1, bh = bottom - top + 1, area = bw * bh
-      if (bw < Math.max(32, w * 0.18) || bh < 12 || bw / bh < 2.45 || bw / bh > 3.65 || tail < area * 0.42) continue
+      if (bw < Math.max(32, w * 0.18) || bh < 12 || bw / bh < 2.3 || bw / bh > 3.9 || tail < area * 0.38) continue
       candidates.push({ bounds: [left / w, top / h, (right + 1) / w, (bottom + 1) / h], area })
     }
     candidates.sort((a, b) => b.area - a.area)
@@ -211,8 +217,9 @@ async function readOcrField(worker: Worker, crop: HTMLCanvasElement, parse: (tex
   return { value, raw: `${first.text.trim()} | retry: ${retry.text.trim()}`, conflict }
 }
 
-// Camera retries per tap before asking the user to adjust the label.
-const cameraAttempts = 6
+// Per tap: up to cameraFrames quick label checks, and at most cameraOcrRuns OCR passes.
+const cameraFrames = 20
+const cameraOcrRuns = 3
 
 function releaseWorker(worker: Worker | null) {
   if (worker) void worker.terminate().catch(() => undefined)
@@ -230,6 +237,7 @@ function cameraError(error: unknown) {
 export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const audioRef = useRef<AudioContext | null>(null)
+  const [cropPreview, setCropPreview] = useState('')
   const [rows, setRows] = useState<TestRow[]>(loadRows)
   const rowsRef = useRef(rows)
   const syncBusy = useRef(false)
@@ -285,19 +293,23 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     } catch { /* Sound is optional on devices that block audio. */ }
   }
 
-  function beep() {
+  async function beep() {
+    try { navigator.vibrate?.(90) } catch { /* Vibration is optional. */ }
     try {
       const audio = audioRef.current
-      if (!audio || audio.state !== 'running') return
+      if (!audio) return
+      if (audio.state !== 'running') await audio.resume()
+      if (audio.state !== 'running') return
       const tone = audio.createOscillator()
       const volume = audio.createGain()
-      tone.frequency.value = 1040
-      volume.gain.setValueAtTime(0.13, audio.currentTime)
-      volume.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.11)
+      tone.type = 'square'
+      tone.frequency.value = 1300
+      volume.gain.setValueAtTime(0.35, audio.currentTime)
+      volume.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.16)
       tone.connect(volume).connect(audio.destination)
       tone.onended = () => { tone.disconnect(); volume.disconnect() }
       tone.start()
-      tone.stop(audio.currentTime + 0.12)
+      tone.stop(audio.currentTime + 0.17)
     } catch { /* Do not discard a successful scan if sound fails. */ }
   }
 
@@ -396,6 +408,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     const id = ++epoch.current
     busy.current = true
     setResult(null)
+    setCropPreview('')
     setPhase('reading')
     setStatus('กำลังอ่านฉลาก…')
     let timer: number | undefined
@@ -443,20 +456,47 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
           }
           return best
         }
-        // One tap on camera = several fresh frames until a complete, consistent reading.
-        const attempts = file ? 1 : cameraAttempts
+        if (file) return await readImage(first)
+        // Camera: detect the label on each frame (fast), run OCR only on frames where a label is found.
+        const readLabel = async (candidate: HTMLCanvasElement, isGuide: boolean): Promise<Reading | null> => {
+          await ocrWorker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
+          if (!active()) return null
+          const dealer = await readOcrField(ocrWorker, stickerRegion(candidate, [0.55, 0.39, 0.78, 0.565], 348), parseDealer, active)
+          if (!dealer || !active()) return null
+          const part = await readOcrField(ocrWorker, stickerRegion(candidate, isGuide ? [0.052, 0.389, 0.405, 0.556] : [0.025, 0.35, 0.43, 0.54], 460), parsePart, active)
+          if (!part || !active()) return null
+          return { dealerCode: dealer.value, partNo: part.value,
+            ocrText: `Dealer: ${dealer.raw}\nPart: ${part.raw}`.slice(0, 500), conflict: dealer.conflict || part.conflict }
+        }
         let best: Reading = { dealerCode: '', partNo: '', ocrText: '' }
-        for (let attempt = 1; attempt <= attempts; attempt++) {
-          if (attempt > 1) {
-            setStatus(`กำลังลองอ่านอีกครั้ง (${attempt}/${attempts}) ถือกล้องนิ่ง ๆ`)
-            await new Promise(resolve => window.setTimeout(resolve, 250))
+        let ocrRuns = 0
+        let latest = first
+        for (let frame = 1; frame <= cameraFrames && ocrRuns < cameraOcrRuns; frame++) {
+          if (frame > 1) {
+            await new Promise(resolve => window.setTimeout(resolve, 150))
             if (!active() || !video || !guide || !streamRef.current) return best.ocrText ? best : null
+            latest = cropLabel(video, guide)
           }
-          const image = attempt === 1 ? first : cropLabel(video!, guide!)
-          const reading = await readImage(image)
+          const label = findPhotoLabel(latest)
+          if (!label) {
+            setStatus(`กำลังหาฉลากในกรอบ… (${frame}/${cameraFrames})`)
+            continue
+          }
+          ocrRuns++
+          setCropPreview(label.toDataURL('image/jpeg', 0.7))
+          setStatus(`พบฉลาก กำลังอ่าน… (${ocrRuns}/${cameraOcrRuns})`)
+          const reading = await readLabel(label, false)
           if (!reading || !active()) return null
           if (!reading.conflict && reading.dealerCode && reading.partNo) return reading
           if (!best.ocrText || reading.conflict || reading.dealerCode || reading.partNo) best = reading
+        }
+        if (ocrRuns === 0) {
+          // No label edge found in any frame: fall back to the fixed guide position once.
+          setCropPreview(latest.toDataURL('image/jpeg', 0.7))
+          setStatus('ไม่พบขอบฉลาก กำลังอ่านจากกรอบเล็งแทน…')
+          const reading = await readLabel(latest, true)
+          if (!reading || !active()) return null
+          return reading
         }
         return best
       }
@@ -478,7 +518,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       try { saveRows([...rowsRef.current, row]) }
       catch { setStatus('บันทึกคิวในเครื่องไม่ได้ กรุณาลองใหม่'); return }
       setStatus('สแกนสำเร็จ พร้อมสแกนใบถัดไป')
-      beep()
+      void beep()
     } catch (error) {
       if (id !== epoch.current) return
       if (scanProgress.stage === 'ocr' || error === timedOut) {
@@ -510,6 +550,10 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '3 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box' }} aria-hidden="true" />
       </div>
       <p className="scanex-loading__status" role="status">{status}</p>
+      {cropPreview && <figure style={{ margin: '0 0 12px' }}>
+        <figcaption style={{ fontSize: '.8rem', color: '#b6c8df', marginBottom: 4 }}>ภาพที่ระบบครอปไปอ่าน</figcaption>
+        <img src={cropPreview} alt="ภาพฉลากที่ระบบครอปอัตโนมัติ" style={{ display: 'block', width: '100%', maxWidth: 360, borderRadius: 8 }} />
+      </figure>}
       {phase === 'off'
         ? <button type="button" onClick={() => void openCamera()}>เปิดกล้องหลัง</button>
         : <button type="button" disabled={phase !== 'ready'} onClick={() => void scan()}>{phase === 'reading' ? 'กำลังอ่าน…' : result ? 'สแกนใหม่' : 'สแกนฉลาก'}</button>}

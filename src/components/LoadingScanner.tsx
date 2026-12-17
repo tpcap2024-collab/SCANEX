@@ -2,7 +2,18 @@ import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
 import './LoadingScanner.css'
 
-type Reading = { stickerNo: string; dealerCode: string; ocrText?: string }
+type Reading = { stickerNo: string; dealerCode: string; partNo?: string; ocrText?: string }
+type ScanRow = { id: string; stickerNo: string; dealerCode: string; partNo: string; scannedAt: string; synced: boolean }
+const queueKey = 'scanex.loading.queue.v1'
+const apiBase = ((import.meta as ImportMeta & { env?: { VITE_SCANEX_API_URL?: string } }).env?.VITE_SCANEX_API_URL ?? '').trim().replace(/\/+$/, '')
+
+function loadRows(): ScanRow[] {
+  try {
+    const rows: unknown = JSON.parse(localStorage.getItem(queueKey) ?? '[]')
+    return Array.isArray(rows) ? rows.filter(row => row && ['id', 'stickerNo', 'dealerCode', 'partNo', 'scannedAt'].every(key => typeof row[key] === 'string') && typeof row.synced === 'boolean') : []
+  } catch { return [] }
+}
+
 type Phase = 'off' | 'opening' | 'ready' | 'reading'
 
 function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
@@ -85,7 +96,14 @@ function cameraError(error: unknown) {
 
 export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
-  const successDialogRef = useRef<HTMLDialogElement>(null)
+  const audioRef = useRef<AudioContext | null>(null)
+  const syncBusy = useRef(false)
+  const [rows, setRows] = useState<ScanRow[]>(loadRows)
+  const rowsRef = useRef(rows)
+  const [syncing, setSyncing] = useState(false)
+  const [syncKey, setSyncKey] = useState('')
+  const [syncStatus, setSyncStatus] = useState('')
+  const pending = rows.filter(row => !row.synced).length
   const photoInputRef = useRef<HTMLInputElement>(null)
   const guideRef = useRef<HTMLDivElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -121,15 +139,69 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     }
   }, [])
 
-  useEffect(() => {
-    const dialog = successDialogRef.current
-    if (!dialog) return
-    if (result?.stickerNo && result.dealerCode) {
-      if (!dialog.open) dialog.showModal()
-    } else if (dialog.open) {
-      dialog.close()
+  useEffect(() => () => {
+    if (audioRef.current) void audioRef.current.close().catch(() => undefined)
+    audioRef.current = null
+  }, [])
+
+  function armSound() {
+    try {
+      const audio = audioRef.current ?? new AudioContext()
+      audioRef.current = audio
+      if (audio.state === 'suspended') void audio.resume().catch(() => undefined)
+    } catch { /* Sound is optional on devices that block audio. */ }
+  }
+
+  function beep() {
+    try {
+      const audio = audioRef.current
+      if (!audio || audio.state !== 'running') return
+      const tone = audio.createOscillator()
+      const volume = audio.createGain()
+      tone.frequency.value = 1040
+      volume.gain.setValueAtTime(0.13, audio.currentTime)
+      volume.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.11)
+      tone.connect(volume).connect(audio.destination)
+      tone.onended = () => { tone.disconnect(); volume.disconnect() }
+      tone.start()
+      tone.stop(audio.currentTime + 0.12)
+    } catch { /* Do not discard a successful scan if sound fails. */ }
+  }
+
+  function saveRows(next: ScanRow[]) {
+    localStorage.setItem(queueKey, JSON.stringify(next))
+    rowsRef.current = next
+    setRows(next)
+  }
+
+  async function syncRows() {
+    if (syncBusy.current || !apiBase || !syncKey.trim()) return
+    const batch = rowsRef.current.filter(row => !row.synced).slice(0, 100)
+    if (!batch.length) return
+    syncBusy.current = true
+    setSyncing(true)
+    setSyncStatus('Sending to Google Sheets...')
+    try {
+      const response = await fetch(`${apiBase}/api/loading-sync`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${syncKey.trim()}` },
+        body: JSON.stringify({ rows: batch }), signal: AbortSignal.timeout(60000),
+      })
+      if (response.status === 401) throw new Error('Invalid sync key')
+      if (!response.ok) throw new Error(`Sync failed (${response.status})`)
+      const data: { acceptedIds?: unknown } = await response.json()
+      if (!Array.isArray(data.acceptedIds)) throw new Error('No confirmation from API')
+      const confirmed = new Set(batch.filter(row => (data.acceptedIds as unknown[]).includes(row.id)).map(row => row.id))
+      if (!confirmed.size) throw new Error('No rows confirmed')
+      const next = rowsRef.current.map(row => confirmed.has(row.id) ? { ...row, synced: true } : row)
+      saveRows(next)
+      setSyncStatus(`Synced ${confirmed.size}; pending ${next.filter(row => !row.synced).length}`)
+    } catch (error) {
+      setSyncStatus(`${error instanceof Error ? error.message : 'Sync failed'}. Pending rows kept; retry Sync.`)
+    } finally {
+      syncBusy.current = false
+      setSyncing(false)
     }
-  }, [result])
+  }
 
   async function openCamera() {
     if (busy.current || streamRef.current) return
@@ -137,6 +209,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       setStatus('เปิดผ่าน HTTPS ของ Render บน Android Chrome เพื่อใช้กล้อง')
       return
     }
+    armSound()
     const id = ++epoch.current
     busy.current = true
     setPhase('opening')
@@ -183,6 +256,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       setStatus('กล้องยังไม่พร้อม ลองกดสแกนอีกครั้ง')
       return
     }
+    armSound()
     const id = ++epoch.current
     busy.current = true
     setResult(null)
@@ -227,28 +301,40 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         }
         if (id !== epoch.current) return null
         const { data: { text } } = await worker.recognize(stickerRegion(image, [0.55, 0.39, 0.78, 0.565], 348))
+        if (id !== epoch.current) return null
+        const { data: { text: partText } } = await worker.recognize(stickerRegion(image, [0.052, 0.389, 0.405, 0.556], 460))
+        const part = partText.normalize('NFKC').toUpperCase().replace(/[ \t]/g, '').replace(/[\u2010-\u2015]/g, '-').trim()
         const codes = dealerCodes(text)
         return {
           stickerNo,
           dealerCode: codes.length === 1 ? codes[0] : '',
-          ocrText: text.trim().slice(0, 500),
+          partNo: /^[A-Z0-9]{5}-[A-Z0-9]{5}$/.test(part) ? part : '',
+          ocrText: `Dealer: ${text.trim()}\nPart: ${partText.trim()}`.slice(0, 500),
         }
       }
       const reading = await Promise.race([run(), new Promise<never>((_, reject) => {
         timer = window.setTimeout(() => reject(timedOut), 45000)
       })])
       if (id !== epoch.current || !reading) return
-      if (reading.stickerNo && reading.dealerCode) {
-        streamRef.current?.getTracks().forEach(track => track.stop())
-        streamRef.current = null
-        if (video) video.srcObject = null
-      }
       setResult(reading)
-      setStatus(reading.dealerCode && !reading.stickerNo
-        ? 'อ่านรหัสร้านได้ แต่ไม่พบบาร์โค้ด'
-        : reading.dealerCode
-        ? 'อ่านได้สองค่าแล้ว ตรวจเทียบกับฉลากจริงก่อนสแกนใบถัดไป'
-        : 'อ่านรหัสร้านไม่ได้หรือพบหลายรหัส กรุณาจัดฉลากให้ตรงแล้วสแกนใหม่')
+      if (!reading.stickerNo || !reading.dealerCode || !reading.partNo) {
+        setStatus('Incomplete: check Sticker No., Dealer Code and Part No. and scan again.')
+        return
+      }
+      if (rowsRef.current.some(row => row.stickerNo === reading.stickerNo)) {
+        setStatus('Duplicate Sticker No. No new row added.')
+        return
+      }
+      const row: ScanRow = { id: crypto.randomUUID(), stickerNo: reading.stickerNo, dealerCode: reading.dealerCode,
+        partNo: reading.partNo, scannedAt: new Date().toISOString(), synced: false }
+      try {
+        saveRows([...rowsRef.current, row])
+      } catch {
+        setStatus('Cannot save to this device. No row added.')
+        return
+      }
+      setStatus('Scan successful. Ready for the next sticker.')
+      beep()
     } catch (error) {
       if (id !== epoch.current) return
       if (scanProgress.stage === 'ocr' || error === timedOut) {
@@ -280,20 +366,6 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     <main className="scanex-loading" lang="th">
       <button type="button" className="scanex-loading__back" onClick={onBack}>กลับหน้าหลัก / ปิดกล้อง</button>
       <h1>Loading Scan</h1>
-      <dialog
-        ref={successDialogRef}
-        aria-labelledby="scanex-success-title"
-        style={{ width: 'min(28rem, calc(100% - 2rem))', boxSizing: 'border-box', border: '1px solid #426785', borderRadius: 16, padding: 20, background: '#102b45', color: '#fff' }}
-      >
-        <h2 id="scanex-success-title">สแกนสำเร็จ</h2>
-        <dl className="scanex-loading__result">
-          <dt>Sticker No.</dt><dd>{result?.stickerNo}</dd>
-          <dt>Dealer Code</dt><dd>{result?.dealerCode}</dd>
-        </dl>
-        <button type="button" onClick={() => successDialogRef.current?.close()}>
-          ตกลง
-        </button>
-      </dialog>
       <p>POC: Sticker No. / Dealer Code / Route | 1 sticker per image. Crop to the sticker edges before selecting a photo. Align all four sticker edges with the camera guide.</p>
       <div className="scanex-loading__stage" hidden={phase === 'off' || (phase === 'reading' && !streamRef.current)}>
         <video ref={videoRef} autoPlay muted playsInline aria-label="ภาพจากกล้องหลัง" />
@@ -322,9 +394,23 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       >เลือกรูปฉลากจากแกลเลอรี</button>
       {result && <dl className="scanex-loading__result">
         <dt>Sticker No. จาก Barcode</dt><dd>{result.stickerNo || 'ไม่พบบาร์โค้ด'}</dd>
+        <dt>Part No.</dt><dd>{result.partNo || '-'}</dd>
         <dt>Dealer Code จาก OCR</dt><dd>{result.dealerCode || 'ยังยืนยันไม่ได้'}</dd>
       </dl>}
-      {result?.ocrText !== undefined && !result.dealerCode && (
+      <section aria-label="Scan queue">
+        <h2>Scan queue ({rows.length})</h2>
+        <p>Pending sync: {pending}</p>
+        {apiBase ? <label>Sync key <input type="password" autoComplete="off" value={syncKey} onChange={(event: { currentTarget: HTMLInputElement }) => setSyncKey(event.currentTarget.value)} /></label>
+          : <p>Set VITE_SCANEX_API_URL to enable Sync.</p>}
+        <button type="button" disabled={!apiBase || !syncKey.trim() || !pending || syncing} onClick={() => void syncRows()}>
+          {syncing ? 'Syncing...' : 'Sync'}
+        </button>
+        <p role="status">{syncStatus}</p>
+        <ol style={{ paddingInlineStart: 24, overflowWrap: 'anywhere' }}>
+          {rows.map(row => <li key={row.id}>{row.stickerNo} | {row.dealerCode} | {row.partNo} | {row.synced ? 'Synced' : 'Pending'}</li>)}
+        </ol>
+      </section>
+      {result?.ocrText !== undefined && (!result.dealerCode || !result.partNo) && (
         <details open>
           <summary>OCR</summary>
           <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>

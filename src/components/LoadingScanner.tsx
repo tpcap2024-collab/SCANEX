@@ -43,6 +43,26 @@ async function photoCanvas(file: File) {
   }
 }
 
+// Coordinates relative to the complete, upright sticker, cropped to its edges.
+function stickerRegion(source: HTMLCanvasElement, bounds: readonly [number, number, number, number], minWidth: number) {
+  const [left, top, right, bottom] = bounds
+  const x = Math.round(source.width * left)
+  const y = Math.round(source.height * top)
+  const w = Math.max(1, Math.round(source.width * right) - x)
+  const h = Math.max(1, Math.round(source.height * bottom) - y)
+  const scale = Math.max(1, minWidth / w)
+  const padding = 20
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(w * scale) + 2 * padding
+  canvas.height = Math.round(h * scale) + 2 * padding
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('image-canvas-unavailable')
+  ctx.fillStyle = '#fff'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  ctx.drawImage(source, x, y, w, h, padding, padding, canvas.width - 2 * padding, canvas.height - 2 * padding)
+  return canvas
+}
+
 function dealerCodes(text: string) {
   const normalized = text.normalize('NFKC').toUpperCase()
   // Allow OCR to insert spaces between digits or before the final letter.
@@ -160,16 +180,19 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     let timer: number | undefined
     const scanProgress: { stage: 'image' | 'barcode' | 'ocr' } = { stage: file ? 'image' : 'barcode' }
     const timedOut = new Error('scan-timeout')
+    const wrongShape = new Error('sticker-aspect-ratio')
     try {
       const run = async () => {
         const image = file ? await photoCanvas(file) : video && guide ? cropLabel(video, guide) : null
         if (id !== epoch.current || !image) return null
+        const ratio = image.width / image.height
+        if (ratio < 2.6 || ratio > 3.35) throw wrongShape
         scanProgress.stage = 'barcode'
         let stickerNo = ''
         try {
           const { BrowserMultiFormatOneDReader } = await import('@zxing/browser')
           if (id !== epoch.current) return null
-          stickerNo = new BrowserMultiFormatOneDReader().decodeFromCanvas(image).getText().trim()
+          stickerNo = new BrowserMultiFormatOneDReader().decodeFromCanvas(stickerRegion(image, [0.035, 0.69, 0.55, 0.965], 0)).getText().trim()
           if (!stickerNo && !file) throw new Error('empty-barcode')
         } catch (error) {
           if (!file) throw error
@@ -189,10 +212,10 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
             return null
           }
           workerRef.current = worker
-          await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT })
+          await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
         }
         if (id !== epoch.current) return null
-        const { data: { text } } = await worker.recognize(image)
+        const { data: { text } } = await worker.recognize(stickerRegion(image, [0.55, 0.39, 0.78, 0.565], 348))
         const codes = dealerCodes(text)
         return {
           stickerNo,
@@ -216,6 +239,10 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         releaseWorker(workerRef.current)
         workerRef.current = null
       }
+      if (error === wrongShape) {
+        setStatus('ครอปให้เหลือสติ๊กเกอร์แนวนอนใบเดียว แล้วเลือกรูปใหม่')
+        return
+      }
       setStatus(error === timedOut
         ? 'อ่านข้อมูลนานเกินไป ตรวจอินเทอร์เน็ตแล้วลองสแกนใหม่'
         : scanProgress.stage === 'image'
@@ -237,10 +264,10 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     <main className="scanex-loading" lang="th">
       <button type="button" className="scanex-loading__back" onClick={onBack}>กลับหน้าหลัก / ปิดกล้อง</button>
       <h1>Loading Scan</h1>
-      <p>POC ฉลากขาวใบเล็กบนลังพลาสติก วางฉลากแนวนอนให้เห็นบาร์โค้ดและรหัสร้านในกรอบเดียว</p>
+      <p>POC: Sticker No. / Dealer Code / Route | 1 sticker per image. Crop to the sticker edges before selecting a photo. Align all four sticker edges with the camera guide.</p>
       <div className="scanex-loading__stage" hidden={phase === 'off' || (phase === 'reading' && !streamRef.current)}>
         <video ref={videoRef} autoPlay muted playsInline aria-label="ภาพจากกล้องหลัง" />
-        <div ref={guideRef} className="scanex-loading__guide" aria-hidden="true" />
+        <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '3 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box' }} aria-hidden="true" />
       </div>
       <p className="scanex-loading__status" role="status">{status}</p>
       {phase === 'off'

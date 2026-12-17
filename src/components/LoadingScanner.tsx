@@ -2,17 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
 import './LoadingScanner.css'
 
-type Reading = { stickerNo: string; dealerCode: string; partNo?: string; ocrText?: string }
-type ScanRow = { id: string; stickerNo: string; dealerCode: string; partNo: string; scannedAt: string; synced: boolean }
-const queueKey = 'scanex.loading.queue.v1'
-const apiBase = ((import.meta as ImportMeta & { env?: { VITE_SCANEX_API_URL?: string } }).env?.VITE_SCANEX_API_URL ?? '').trim().replace(/\/+$/, '')
-
-function loadRows(): ScanRow[] {
-  try {
-    const rows: unknown = JSON.parse(localStorage.getItem(queueKey) ?? '[]')
-    return Array.isArray(rows) ? rows.filter(row => row && ['id', 'stickerNo', 'dealerCode', 'partNo', 'scannedAt'].every(key => typeof row[key] === 'string') && typeof row.synced === 'boolean') : []
-  } catch { return [] }
-}
+type Reading = { dealerCode: string; partNo: string; ocrText: string }
+type TestRow = { id: string; dealerCode: string; partNo: string }
 
 type Phase = 'off' | 'opening' | 'ready' | 'reading'
 
@@ -52,6 +43,64 @@ async function photoCanvas(file: File) {
   } finally {
     bitmap.close()
   }
+}
+
+// Find a bright, horizontal label in a downsampled photo. No manual crop required.
+function findLabelBounds(data: Uint8ClampedArray, w: number, h: number): readonly [number, number, number, number] | null {
+  const queue = new Int32Array(w * h)
+  for (const threshold of [165, 135, 195]) {
+    const mask = new Uint8Array(w * h)
+    for (let i = 0; i < mask.length; i++) {
+      const p = i * 4
+      const r = data[p], g = data[p + 1], b = data[p + 2]
+      if (Math.min(r, g, b) >= threshold && b >= r - 24) mask[i] = 1
+    }
+    const candidates: { bounds: readonly [number, number, number, number]; area: number }[] = []
+    for (let i = 0; i < mask.length; i++) {
+      if (!mask[i]) continue
+      let head = 0, tail = 0, left = w, right = 0, top = h, bottom = 0
+      mask[i] = 0
+      queue[tail++] = i
+      const visit = (n: number) => { if (mask[n]) { mask[n] = 0; queue[tail++] = n } }
+      while (head < tail) {
+        const p = queue[head++], x = p % w, y = Math.floor(p / w)
+        left = Math.min(left, x); right = Math.max(right, x)
+        top = Math.min(top, y); bottom = Math.max(bottom, y)
+        if (x > 0) visit(p - 1)
+        if (x + 1 < w) visit(p + 1)
+        if (y > 0) visit(p - w)
+        if (y + 1 < h) visit(p + w)
+      }
+      const bw = right - left + 1, bh = bottom - top + 1, area = bw * bh
+      if (bw < Math.max(32, w * 0.18) || bh < 12 || bw / bh < 2.45 || bw / bh > 3.65 || tail < area * 0.42) continue
+      candidates.push({ bounds: [left / w, top / h, (right + 1) / w, (bottom + 1) / h], area })
+    }
+    candidates.sort((a, b) => b.area - a.area)
+    if (candidates[1] && candidates[1].area >= candidates[0].area * 0.55) return null
+    if (candidates[0]) return candidates[0].bounds
+  }
+  return null
+}
+
+function findPhotoLabel(image: HTMLCanvasElement) {
+  const scale = Math.min(1, 420 / Math.max(image.width, image.height))
+  const small = document.createElement('canvas')
+  small.width = Math.max(1, Math.round(image.width * scale))
+  small.height = Math.max(1, Math.round(image.height * scale))
+  const ctx = small.getContext('2d')
+  if (!ctx) return null
+  ctx.drawImage(image, 0, 0, small.width, small.height)
+  const bounds = findLabelBounds(ctx.getImageData(0, 0, small.width, small.height).data, small.width, small.height)
+  if (!bounds) return null
+  const [l, t, r, b] = bounds
+  const label = document.createElement('canvas')
+  const x = Math.round(l * image.width), y = Math.round(t * image.height)
+  label.width = Math.max(1, Math.round(r * image.width) - x)
+  label.height = Math.max(1, Math.round(b * image.height) - y)
+  const target = label.getContext('2d')
+  if (!target) return null
+  target.drawImage(image, x, y, label.width, label.height, 0, 0, label.width, label.height)
+  return label
 }
 
 // Coordinates relative to the complete, upright sticker, cropped to its edges.
@@ -97,13 +146,7 @@ function cameraError(error: unknown) {
 export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const audioRef = useRef<AudioContext | null>(null)
-  const syncBusy = useRef(false)
-  const [rows, setRows] = useState<ScanRow[]>(loadRows)
-  const rowsRef = useRef(rows)
-  const [syncing, setSyncing] = useState(false)
-  const [syncKey, setSyncKey] = useState('')
-  const [syncStatus, setSyncStatus] = useState('')
-  const pending = rows.filter(row => !row.synced).length
+  const [rows, setRows] = useState<TestRow[]>([])
   const photoInputRef = useRef<HTMLInputElement>(null)
   const guideRef = useRef<HTMLDivElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -168,41 +211,6 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     } catch { /* Do not discard a successful scan if sound fails. */ }
   }
 
-  function saveRows(next: ScanRow[]) {
-    localStorage.setItem(queueKey, JSON.stringify(next))
-    rowsRef.current = next
-    setRows(next)
-  }
-
-  async function syncRows() {
-    if (syncBusy.current || !apiBase || !syncKey.trim()) return
-    const batch = rowsRef.current.filter(row => !row.synced).slice(0, 100)
-    if (!batch.length) return
-    syncBusy.current = true
-    setSyncing(true)
-    setSyncStatus('Sending to Google Sheets...')
-    try {
-      const response = await fetch(`${apiBase}/api/loading-sync`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${syncKey.trim()}` },
-        body: JSON.stringify({ rows: batch }), signal: AbortSignal.timeout(60000),
-      })
-      if (response.status === 401) throw new Error('Invalid sync key')
-      if (!response.ok) throw new Error(`Sync failed (${response.status})`)
-      const data: { acceptedIds?: unknown } = await response.json()
-      if (!Array.isArray(data.acceptedIds)) throw new Error('No confirmation from API')
-      const confirmed = new Set(batch.filter(row => (data.acceptedIds as unknown[]).includes(row.id)).map(row => row.id))
-      if (!confirmed.size) throw new Error('No rows confirmed')
-      const next = rowsRef.current.map(row => confirmed.has(row.id) ? { ...row, synced: true } : row)
-      saveRows(next)
-      setSyncStatus(`Synced ${confirmed.size}; pending ${next.filter(row => !row.synced).length}`)
-    } catch (error) {
-      setSyncStatus(`${error instanceof Error ? error.message : 'Sync failed'}. Pending rows kept; retry Sync.`)
-    } finally {
-      syncBusy.current = false
-      setSyncing(false)
-    }
-  }
-
   async function openCamera() {
     if (busy.current || streamRef.current) return
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -261,42 +269,16 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     busy.current = true
     setResult(null)
     setPhase('reading')
-    setStatus('กำลังอ่านบาร์โค้ดจากภาพในกรอบ')
+    setStatus('Reading label...')
     let timer: number | undefined
-    const scanProgress: { stage: 'image' | 'barcode' | 'ocr' } = { stage: file ? 'image' : 'barcode' }
+    const scanProgress: { stage: 'image' | 'ocr' } = { stage: 'image' }
     const timedOut = new Error('scan-timeout')
-    const wrongShape = new Error('sticker-aspect-ratio')
     try {
       const run = async () => {
         const image = file ? await photoCanvas(file) : video && guide ? cropLabel(video, guide) : null
         if (id !== epoch.current || !image) return null
-        const ratio = image.width / image.height
-        if (ratio < 2.6 || ratio > 3.35) throw wrongShape
-        scanProgress.stage = 'barcode'
-        let stickerNo = ''
-        try {
-          const { BrowserMultiFormatOneDReader } = await import('@zxing/browser')
-          if (id !== epoch.current) return null
-          const reader = new BrowserMultiFormatOneDReader()
-          // Keep the original crop first; try a wider band on the same sticker only.
-          const bands = [[0.035, 0.69, 0.55, 0.965], [0.035, 0.73, 0.585, 0.93]] as const
-          for (const band of bands) {
-            try {
-              stickerNo = reader.decodeFromCanvas(stickerRegion(image, band, 0)).getText().trim()
-              if (stickerNo) break
-            } catch {
-              // A long barcode can reach the right edge of the first crop.
-            }
-          }
-          if (!stickerNo && !file) throw new Error('empty-barcode')
-        } catch (error) {
-          if (!file) throw error
-          // A photo can be used to test OCR even when no barcode is visible.
-        }
-        if (id !== epoch.current) return null
         scanProgress.stage = 'ocr'
-        setResult({ stickerNo, dealerCode: '' })
-        setStatus('กำลังอ่านรหัสร้าน ครั้งแรกอาจต้องโหลดโมเดล OCR')
+        setStatus('Reading Part No. and Dealer Code...')
         const { createWorker, PSM } = await import('tesseract.js')
         if (id !== epoch.current) return null
         let worker = workerRef.current
@@ -310,40 +292,38 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
           await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
         }
         if (id !== epoch.current) return null
-        const { data: { text } } = await worker.recognize(stickerRegion(image, [0.55, 0.39, 0.78, 0.565], 348))
-        if (id !== epoch.current) return null
-        const { data: { text: partText } } = await worker.recognize(stickerRegion(image, [0.052, 0.389, 0.405, 0.556], 460))
-        const part = partText.normalize('NFKC').toUpperCase().replace(/[ \t]/g, '').replace(/[\u2010-\u2015]/g, '-').trim()
-        const codes = dealerCodes(text)
-        return {
-          stickerNo,
-          dealerCode: codes.length === 1 ? codes[0] : '',
-          partNo: /^[A-Z0-9]{5}-[A-Z0-9]{5}$/.test(part) ? part : '',
-          ocrText: `Dealer: ${text.trim()}\nPart: ${partText.trim()}`.slice(0, 500),
+        const label = file ? findPhotoLabel(image) : image
+        const ratio = image.width / image.height
+        const candidates = label && label !== image && ratio >= 2.6 && ratio <= 3.35 ? [label, image] : label ? [label] : []
+        let best: Reading = { dealerCode: '', partNo: '', ocrText: '' }
+        for (const candidate of candidates) {
+          await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
+          if (id !== epoch.current) return null
+          const { data: { text } } = await worker.recognize(stickerRegion(candidate, [0.55, 0.39, 0.78, 0.565], 348))
+          if (id !== epoch.current) return null
+          const { data: { text: partText } } = await worker.recognize(stickerRegion(candidate, candidate === image ? [0.052, 0.389, 0.405, 0.556] : [0.025, 0.35, 0.43, 0.54], 460))
+          const part = partText.normalize('NFKC').toUpperCase().replace(/[ \t]/g, '').replace(/[\u2010-\u2015]/g, '-').trim()
+          const codes = dealerCodes(text)
+          const reading = { dealerCode: codes.length === 1 ? codes[0] : '',
+            partNo: /^[A-Z0-9]{5}-[A-Z0-9]{5}$/.test(part) ? part : '',
+            ocrText: `Dealer: ${text.trim()}\nPart: ${partText.trim()}`.slice(0, 500) }
+          if (reading.dealerCode && reading.partNo) return reading
+          if (!best.ocrText || reading.dealerCode || reading.partNo) best = reading
         }
+        return best
       }
       const reading = await Promise.race([run(), new Promise<never>((_, reject) => {
         timer = window.setTimeout(() => reject(timedOut), 45000)
       })])
       if (id !== epoch.current || !reading) return
       setResult(reading)
-      if (!reading.stickerNo || !reading.dealerCode || !reading.partNo) {
-        setStatus('Incomplete: check Sticker No., Dealer Code and Part No. and scan again.')
+      if (!reading.dealerCode || !reading.partNo) {
+        setStatus('\u0e2d\u0e48\u0e32\u0e19\u0e44\u0e21\u0e48\u0e04\u0e23\u0e1a: \u0e25\u0e2d\u0e07\u0e43\u0e0a\u0e49\u0e23\u0e39\u0e1b\u0e17\u0e35\u0e48\u0e40\u0e2b\u0e47\u0e19\u0e09\u0e25\u0e32\u0e01\u0e02\u0e32\u0e27\u0e41\u0e19\u0e27\u0e19\u0e2d\u0e19\u0e43\u0e1a\u0e40\u0e14\u0e35\u0e22\u0e27\u0e0a\u0e31\u0e14\u0e46')
         return
       }
-      if (rowsRef.current.some(row => row.stickerNo === reading.stickerNo)) {
-        setStatus('Duplicate Sticker No. No new row added.')
-        return
-      }
-      const row: ScanRow = { id: crypto.randomUUID(), stickerNo: reading.stickerNo, dealerCode: reading.dealerCode,
-        partNo: reading.partNo, scannedAt: new Date().toISOString(), synced: false }
-      try {
-        saveRows([...rowsRef.current, row])
-      } catch {
-        setStatus('Cannot save to this device. No row added.')
-        return
-      }
-      setStatus('Scan successful. Ready for the next sticker.')
+      const row = { id: crypto.randomUUID(), dealerCode: reading.dealerCode, partNo: reading.partNo }
+      setRows(previous => [...previous, row])
+      setStatus('OCR successful. Ready for the next sticker.')
       beep()
     } catch (error) {
       if (id !== epoch.current) return
@@ -351,17 +331,11 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         releaseWorker(workerRef.current)
         workerRef.current = null
       }
-      if (error === wrongShape) {
-        setStatus('ครอปให้เหลือสติ๊กเกอร์แนวนอนใบเดียว แล้วเลือกรูปใหม่')
-        return
-      }
       setStatus(error === timedOut
         ? 'อ่านข้อมูลนานเกินไป ตรวจอินเทอร์เน็ตแล้วลองสแกนใหม่'
         : scanProgress.stage === 'image'
           ? 'เปิดรูปไม่ได้ ลองเลือก JPG, PNG หรือ WebP'
-          : scanProgress.stage === 'barcode'
-          ? 'อ่านบาร์โค้ดไม่ได้ ให้เห็นเส้นบาร์โค้ดครบและไม่ติดฉลากข้าง ๆ แล้วลองใหม่'
-          : 'OCR ยังไม่พร้อม ตรวจอินเทอร์เน็ตแล้วลองสแกนใหม่')
+          : 'OCR unavailable. Check your connection and try again.')
     } finally {
       window.clearTimeout(timer)
       if (id === epoch.current) {
@@ -376,7 +350,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     <main className="scanex-loading" lang="th">
       <button type="button" className="scanex-loading__back" onClick={onBack}>กลับหน้าหลัก / ปิดกล้อง</button>
       <h1>Loading Scan</h1>
-      <p>POC: Sticker No. / Dealer Code / Route | 1 sticker per image. Crop to the sticker edges before selecting a photo. Align all four sticker edges with the camera guide.</p>
+      <p>ทดสอบ Part No. / Dealer Code: เลือกรูปปกติได้ ไม่ต้องครอป ให้เห็นฉลากขาวแนวนอนใบเดียวชัดๆ</p>
       <div className="scanex-loading__stage" hidden={phase === 'off' || (phase === 'reading' && !streamRef.current)}>
         <video ref={videoRef} autoPlay muted playsInline aria-label="ภาพจากกล้องหลัง" />
         <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '3 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box' }} aria-hidden="true" />
@@ -403,21 +377,14 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         onClick={() => photoInputRef.current?.click()}
       >เลือกรูปฉลากจากแกลเลอรี</button>
       {result && <dl className="scanex-loading__result">
-        <dt>Sticker No. จาก Barcode</dt><dd>{result.stickerNo || 'ไม่พบบาร์โค้ด'}</dd>
         <dt>Part No.</dt><dd>{result.partNo || '-'}</dd>
         <dt>Dealer Code จาก OCR</dt><dd>{result.dealerCode || 'ยังยืนยันไม่ได้'}</dd>
       </dl>}
-      <section aria-label="Scan queue">
-        <h2>Scan queue ({rows.length})</h2>
-        <p>Pending sync: {pending}</p>
-        {apiBase ? <label>Sync key <input type="password" autoComplete="off" value={syncKey} onChange={(event: { currentTarget: HTMLInputElement }) => setSyncKey(event.currentTarget.value)} /></label>
-          : <p>Set VITE_SCANEX_API_URL to enable Sync.</p>}
-        <button type="button" disabled={!apiBase || !syncKey.trim() || !pending || syncing} onClick={() => void syncRows()}>
-          {syncing ? 'Syncing...' : 'Sync'}
-        </button>
-        <p role="status">{syncStatus}</p>
+      <section aria-label="OCR test results">
+        <h2>OCR test ({rows.length})</h2>
+        <p>โหมดทดสอบ: ไม่ Sync และไม่แก้คิวเดิม</p>
         <ol style={{ paddingInlineStart: 24, overflowWrap: 'anywhere' }}>
-          {rows.map(row => <li key={row.id}>{row.stickerNo} | {row.dealerCode} | {row.partNo} | {row.synced ? 'Synced' : 'Pending'}</li>)}
+          {rows.map(row => <li key={row.id}>{row.partNo} | {row.dealerCode}</li>)}
         </ol>
       </section>
       {result?.ocrText !== undefined && (!result.dealerCode || !result.partNo) && (

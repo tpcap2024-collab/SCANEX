@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
 import './LoadingScanner.css'
 
-type Reading = { dealerCode: string; partNo: string; ocrText: string }
+type Reading = { dealerCode: string; partNo: string; ocrText: string; conflict?: boolean }
 type TestRow = { id: string; dealerCode: string; partNo: string; scannedAt: string; synced: boolean }
 const queueKey = 'scanex.loading.ocr-test.v1'
 const apiBase = ((import.meta as ImportMeta & { env?: { VITE_SCANEX_API_URL?: string } }).env?.VITE_SCANEX_API_URL ?? '').trim().replace(/\/+$/, '')
@@ -136,6 +136,73 @@ function dealerCodes(text: string) {
   // Allow OCR to insert spaces between digits or before the final letter.
   const matches = normalized.match(/\b[0-9](?:[ \t]*[0-9]){4}[ \t]*[A-Z]\b/g) ?? []
   return [...new Set(matches.map((code) => code.replace(/[ \t]/g, '')))]
+}
+
+// Keep the original crop untouched; only create a contrast variant on retry.
+function contrastVariant(source: HTMLCanvasElement): HTMLCanvasElement | null {
+  const canvas = document.createElement('canvas')
+  canvas.width = source.width
+  canvas.height = source.height
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  ctx.drawImage(source, 0, 0)
+  const padding = 20
+  const width = canvas.width - 2 * padding, height = canvas.height - 2 * padding
+  if (width < 1 || height < 1) return null
+  const image = ctx.getImageData(padding, padding, width, height)
+  const data = image.data
+  const histogram = new Uint32Array(256)
+  for (let i = 0; i < data.length; i += 4) {
+    const gray = (77 * data[i] + 150 * data[i + 1] + 29 * data[i + 2]) >> 8
+    data[i] = gray
+    histogram[gray]++
+  }
+  const percentile = (fraction: number) => {
+    const target = Math.ceil(width * height * fraction)
+    let total = 0
+    for (let i = 0; i < histogram.length; i++) {
+      total += histogram[i]
+      if (total >= target) return i
+    }
+    return 255
+  }
+  const low = percentile(0.03), high = percentile(0.97)
+  // Avoid amplifying a nearly blank or blown-out crop into false text.
+  if (high - low < 18) return null
+  const gain = Math.min(4, 255 / (high - low))
+  for (let i = 0; i < data.length; i += 4) {
+    const gray = Math.max(0, Math.min(255, Math.round(255 - (high - data[i]) * gain)))
+    data[i] = data[i + 1] = data[i + 2] = gray
+  }
+  ctx.putImageData(image, padding, padding)
+  return canvas
+}
+
+function parseDealer(text: string) {
+  const codes = dealerCodes(text)
+  return codes.length === 1 ? codes[0] : ''
+}
+
+function parsePart(text: string) {
+  const part = text.normalize('NFKC').toUpperCase().replace(/[ \t]/g, '').replace(/[\u2010-\u2015]/g, '-').trim()
+  return /^[A-Z0-9]{5}-[A-Z0-9]{5}$/.test(part) ? part : ''
+}
+
+// Confidence is a retry signal, not proof that a code is correct.
+const ocrRetryThreshold = 75
+async function readOcrField(worker: Worker, crop: HTMLCanvasElement, parse: (text: string) => string, active: () => boolean) {
+  const { data: first } = await worker.recognize(crop)
+  if (!active()) return null
+  const original = parse(first.text)
+  if (original && first.confidence >= ocrRetryThreshold) return { value: original, raw: first.text.trim(), conflict: false }
+  const adjusted = contrastVariant(crop)
+  if (!adjusted) return { value: '', raw: first.text.trim(), conflict: false }
+  const { data: retry } = await worker.recognize(adjusted)
+  if (!active()) return null
+  const alternative = parse(retry.text)
+  const conflict = Boolean(original && alternative && original !== alternative)
+  const value = !conflict && alternative && (retry.confidence >= ocrRetryThreshold || alternative === original) ? alternative : ''
+  return { value, raw: `${first.text.trim()} | retry: ${retry.text.trim()}`, conflict }
 }
 
 function releaseWorker(worker: Worker | null) {
@@ -351,14 +418,14 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         for (const candidate of candidates) {
           await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
           if (id !== epoch.current) return null
-          const { data: { text } } = await worker.recognize(stickerRegion(candidate, [0.55, 0.39, 0.78, 0.565], 348))
-          if (id !== epoch.current) return null
-          const { data: { text: partText } } = await worker.recognize(stickerRegion(candidate, candidate === image ? [0.052, 0.389, 0.405, 0.556] : [0.025, 0.35, 0.43, 0.54], 460))
-          const part = partText.normalize('NFKC').toUpperCase().replace(/[ \t]/g, '').replace(/[\u2010-\u2015]/g, '-').trim()
-          const codes = dealerCodes(text)
-          const reading = { dealerCode: codes.length === 1 ? codes[0] : '',
-            partNo: /^[A-Z0-9]{5}-[A-Z0-9]{5}$/.test(part) ? part : '',
-            ocrText: `Dealer: ${text.trim()}\nPart: ${partText.trim()}`.slice(0, 500) }
+          const active = () => id === epoch.current
+          const dealer = await readOcrField(worker, stickerRegion(candidate, [0.55, 0.39, 0.78, 0.565], 348), parseDealer, active)
+          if (!dealer || !active()) return null
+          const part = await readOcrField(worker, stickerRegion(candidate, candidate === image ? [0.052, 0.389, 0.405, 0.556] : [0.025, 0.35, 0.43, 0.54], 460), parsePart, active)
+          if (!part || !active()) return null
+          const reading: Reading = { dealerCode: dealer.value, partNo: part.value,
+            ocrText: `Dealer: ${dealer.raw}\nPart: ${part.raw}`.slice(0, 500), conflict: dealer.conflict || part.conflict }
+          if (reading.conflict) return reading
           if (reading.dealerCode && reading.partNo) return reading
           if (!best.ocrText || reading.dealerCode || reading.partNo) best = reading
         }
@@ -369,8 +436,12 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       })])
       if (id !== epoch.current || !reading) return
       setResult(reading)
+      if (reading.conflict) {
+        setStatus('ผล OCR สองรอบไม่ตรงกัน ยังไม่บันทึก กรุณาเทียบกับฉลากแล้วถ่ายใหม่')
+        return
+      }
       if (!reading.dealerCode || !reading.partNo) {
-        setStatus('\u0e2d\u0e48\u0e32\u0e19\u0e44\u0e21\u0e48\u0e04\u0e23\u0e1a: \u0e25\u0e2d\u0e07\u0e43\u0e0a\u0e49\u0e23\u0e39\u0e1b\u0e17\u0e35\u0e48\u0e40\u0e2b\u0e47\u0e19\u0e09\u0e25\u0e32\u0e01\u0e02\u0e32\u0e27\u0e41\u0e19\u0e27\u0e19\u0e2d\u0e19\u0e43\u0e1a\u0e40\u0e14\u0e35\u0e22\u0e27\u0e0a\u0e31\u0e14\u0e46')
+        setStatus('อ่านไม่ครบและยังไม่บันทึก ลองถือกล้องให้นิ่ง ขยับหลบแสงสะท้อน และให้เห็นฉลากแนวนอนครบทั้งใบ')
         return
       }
       const row: TestRow = { id: crypto.randomUUID(), dealerCode: reading.dealerCode, partNo: reading.partNo,

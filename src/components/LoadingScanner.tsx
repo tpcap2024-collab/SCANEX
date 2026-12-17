@@ -15,6 +15,12 @@ function loadRows(): TestRow[] {
 
 type Phase = 'off' | 'opening' | 'ready' | 'reading'
 
+// Lower resolution = faster OCR. Text inside the guide still needs ~20px height.
+const cameraWidth = 1280
+const cameraHeight = 720
+const guideMaxWidth = 960
+const photoMaxSide = 1600
+
 function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
   const v = video.getBoundingClientRect()
   const g = guide.getBoundingClientRect()
@@ -28,7 +34,7 @@ function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
     throw new Error('จัดฉลากให้อยู่ในกรอบแล้วลองอีกครั้ง')
   }
   const canvas = document.createElement('canvas')
-  const resize = Math.min(2, 1400 / w)
+  const resize = Math.min(1, guideMaxWidth / w)
   canvas.width = Math.round(w * resize)
   canvas.height = Math.round(h * resize)
   const ctx = canvas.getContext('2d')
@@ -40,7 +46,7 @@ function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
 async function photoCanvas(file: File) {
   const bitmap = await createImageBitmap(file)
   try {
-    const scale = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height))
+    const scale = Math.min(1, photoMaxSide / Math.max(bitmap.width, bitmap.height))
     const canvas = document.createElement('canvas')
     canvas.width = Math.max(1, Math.round(bitmap.width * scale))
     canvas.height = Math.max(1, Math.round(bitmap.height * scale))
@@ -347,7 +353,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: { facingMode: { exact: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        video: { facingMode: { exact: 'environment' }, width: { ideal: cameraWidth }, height: { ideal: cameraHeight } },
       })
       const video = videoRef.current
       if (id !== epoch.current || !video) {

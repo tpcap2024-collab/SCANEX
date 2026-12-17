@@ -1,0 +1,210 @@
+import { useEffect, useRef, useState } from 'react'
+import type { Worker } from 'tesseract.js'
+import './LoadingScanner.css'
+
+type Reading = { stickerNo: string; dealerCode: string }
+type Phase = 'off' | 'opening' | 'ready' | 'reading'
+
+function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
+  const v = video.getBoundingClientRect()
+  const g = guide.getBoundingClientRect()
+  // CSS uses object-fit: cover; invert its centered crop into camera pixels.
+  const scale = Math.max(v.width / video.videoWidth, v.height / video.videoHeight)
+  const x = (g.left - v.left + (video.videoWidth * scale - v.width) / 2) / scale
+  const y = (g.top - v.top + (video.videoHeight * scale - v.height) / 2) / scale
+  const w = Math.min(g.width / scale, video.videoWidth - x)
+  const h = Math.min(g.height / scale, video.videoHeight - y)
+  if (![x, y, w, h].every(Number.isFinite) || x < 0 || y < 0 || w < 60 || h < 30) {
+    throw new Error('จัดฉลากให้อยู่ในกรอบแล้วลองอีกครั้ง')
+  }
+  const canvas = document.createElement('canvas')
+  const resize = Math.min(2, 1400 / w)
+  canvas.width = Math.round(w * resize)
+  canvas.height = Math.round(h * resize)
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('อุปกรณ์นี้ไม่สามารถอ่านภาพจากกล้องได้')
+  ctx.drawImage(video, x, y, w, h, 0, 0, canvas.width, canvas.height)
+  return canvas
+}
+
+function releaseWorker(worker: Worker | null) {
+  if (worker) void worker.terminate().catch(() => undefined)
+}
+
+function cameraError(error: unknown) {
+  if (error instanceof DOMException) {
+    if (error.name === 'NotAllowedError') return 'ยังไม่ได้อนุญาตกล้อง ให้เปิดสิทธิ์ Camera ของเว็บไซต์แล้วลองอีกครั้ง'
+    if (error.name === 'NotFoundError' || error.name === 'OverconstrainedError') return 'ไม่พบกล้องหลังที่ใช้งานได้'
+    if (error.name === 'NotReadableError') return 'เปิดกล้องไม่ได้ ลองปิดแอปอื่นที่กำลังใช้กล้อง'
+  }
+  return 'เปิดกล้องไม่สำเร็จ กรุณาลองอีกครั้ง'
+}
+
+export default function LoadingScanner({ onBack }: { onBack: () => void }) {
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const guideRef = useRef<HTMLDivElement>(null)
+  const streamRef = useRef<MediaStream | null>(null)
+  const workerRef = useRef<Worker | null>(null)
+  const epoch = useRef(0)
+  const busy = useRef(false)
+  const [phase, setPhase] = useState<Phase>('off')
+  const [status, setStatus] = useState('กดเปิดกล้องเพื่อเริ่มทดสอบ')
+  const [result, setResult] = useState<Reading | null>(null)
+
+  useEffect(() => {
+    const video = videoRef.current
+    const cleanup = () => {
+      epoch.current += 1
+      busy.current = false
+      streamRef.current?.getTracks().forEach(track => track.stop())
+      streamRef.current = null
+      if (video) video.srcObject = null
+      releaseWorker(workerRef.current)
+      workerRef.current = null
+    }
+    const onHidden = () => {
+      if (!document.hidden) return
+      cleanup()
+      setPhase('off')
+      setResult(null)
+      setStatus('ปิดกล้องแล้วเมื่อออกจากหน้า กดเปิดกล้องเพื่อเริ่มใหม่')
+    }
+    document.addEventListener('visibilitychange', onHidden)
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden)
+      cleanup()
+    }
+  }, [])
+
+  async function openCamera() {
+    if (busy.current || streamRef.current) return
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      setStatus('เปิดผ่าน HTTPS ของ Render บน Android Chrome เพื่อใช้กล้อง')
+      return
+    }
+    const id = ++epoch.current
+    busy.current = true
+    setPhase('opening')
+    setStatus('กำลังเปิดกล้องหลัง กรุณาอนุญาตการใช้กล้อง')
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { exact: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      })
+      const video = videoRef.current
+      if (id !== epoch.current || !video) {
+        stream.getTracks().forEach(track => track.stop())
+        return
+      }
+      streamRef.current = stream
+      video.srcObject = stream
+      await video.play()
+      if (id !== epoch.current) return
+      setPhase('ready')
+      setStatus('จัดฉลากขาวใบเล็กให้ครบในกรอบ แล้วกดสแกน')
+    } catch (error) {
+      if (id !== epoch.current) return
+      streamRef.current?.getTracks().forEach(track => track.stop())
+      streamRef.current = null
+      if (videoRef.current) videoRef.current.srcObject = null
+      setPhase('off')
+      setStatus(cameraError(error))
+    } finally {
+      if (id === epoch.current) busy.current = false
+    }
+  }
+
+  async function scan() {
+    const video = videoRef.current
+    const guide = guideRef.current
+    if (busy.current || !streamRef.current || !video || !guide) return
+    if (video.readyState < 2) {
+      setStatus('กล้องยังไม่พร้อม ลองกดสแกนอีกครั้ง')
+      return
+    }
+    const id = ++epoch.current
+    busy.current = true
+    setResult(null)
+    setPhase('reading')
+    setStatus('กำลังอ่านบาร์โค้ดจากภาพในกรอบ')
+    let timer: number | undefined
+    let stage: 'barcode' | 'ocr' = 'barcode'
+    const timedOut = new Error('scan-timeout')
+    try {
+      const image = cropLabel(video, guide)
+      const run = async () => {
+        const { BrowserMultiFormatOneDReader } = await import('@zxing/browser')
+        if (id !== epoch.current) return null
+        const stickerNo = new BrowserMultiFormatOneDReader().decodeFromCanvas(image).getText().trim()
+        if (!stickerNo) throw new Error('empty-barcode')
+        stage = 'ocr'
+        setStatus('กำลังอ่านรหัสร้าน ครั้งแรกอาจต้องโหลดโมเดล OCR')
+        const { createWorker, PSM } = await import('tesseract.js')
+        if (id !== epoch.current) return null
+        let worker = workerRef.current
+        if (!worker) {
+          worker = await createWorker('eng')
+          if (id !== epoch.current) {
+            releaseWorker(worker)
+            return null
+          }
+          workerRef.current = worker
+          await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT })
+        }
+        if (id !== epoch.current) return null
+        const { data: { text } } = await worker.recognize(image)
+        // POC accepts the observed format only: five digits plus one Latin letter.
+        const codes = [...new Set(text.normalize('NFKC').toUpperCase().match(/\b[0-9]{5}[A-Z]\b/g) ?? [])]
+        if (codes.length !== 1) return { stickerNo, dealerCode: '' }
+        return { stickerNo, dealerCode: codes[0] }
+      }
+      const reading = await Promise.race([run(), new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => reject(timedOut), 45000)
+      })])
+      if (id !== epoch.current || !reading) return
+      setResult(reading)
+      setStatus(reading.dealerCode
+        ? 'อ่านได้สองค่าแล้ว ตรวจเทียบกับฉลากจริงก่อนสแกนใบถัดไป'
+        : 'อ่านรหัสร้านไม่ได้หรือพบหลายรหัส กรุณาจัดฉลากให้ตรงแล้วสแกนใหม่')
+    } catch (error) {
+      if (id !== epoch.current) return
+      if (stage === 'ocr' || error === timedOut) {
+        releaseWorker(workerRef.current)
+        workerRef.current = null
+      }
+      setStatus(error === timedOut
+        ? 'อ่านข้อมูลนานเกินไป ตรวจอินเทอร์เน็ตแล้วลองสแกนใหม่'
+        : stage === 'barcode'
+          ? 'อ่านบาร์โค้ดไม่ได้ ให้เห็นเส้นบาร์โค้ดครบและไม่ติดฉลากข้าง ๆ แล้วลองใหม่'
+          : 'OCR ยังไม่พร้อม ตรวจอินเทอร์เน็ตแล้วลองสแกนใหม่')
+    } finally {
+      window.clearTimeout(timer)
+      if (id === epoch.current) {
+        epoch.current += 1
+        busy.current = false
+        setPhase('ready')
+      }
+    }
+  }
+
+  return (
+    <main className="scanex-loading" lang="th">
+      <button type="button" className="scanex-loading__back" onClick={onBack}>กลับหน้าหลัก / ปิดกล้อง</button>
+      <h1>Loading Scan</h1>
+      <p>POC ฉลากขาวใบเล็กบนลังพลาสติก วางฉลากแนวนอนให้เห็นบาร์โค้ดและรหัสร้านในกรอบเดียว</p>
+      <div className="scanex-loading__stage" hidden={phase === 'off'}>
+        <video ref={videoRef} autoPlay muted playsInline aria-label="ภาพจากกล้องหลัง" />
+        <div ref={guideRef} className="scanex-loading__guide" aria-hidden="true" />
+      </div>
+      <p className="scanex-loading__status" role="status">{status}</p>
+      {phase === 'off'
+        ? <button type="button" onClick={() => void openCamera()}>เปิดกล้องหลัง</button>
+        : <button type="button" disabled={phase !== 'ready'} onClick={() => void scan()}>{phase === 'reading' ? 'กำลังอ่าน…' : result ? 'สแกนใหม่' : 'สแกนฉลาก'}</button>}
+      {result && <dl className="scanex-loading__result">
+        <dt>Sticker No. จาก Barcode</dt><dd>{result.stickerNo}</dd>
+        <dt>Dealer Code จาก OCR</dt><dd>{result.dealerCode || 'ยังยืนยันไม่ได้'}</dd>
+      </dl>}
+      <p className="scanex-loading__note">ทดสอบอ่านข้อมูลเท่านั้น ไม่บันทึกผลหรือภาพ และยังไม่ตรวจร้านกับแผนเที่ยว</p>
+    </main>
+  )
+}

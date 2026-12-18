@@ -13,6 +13,19 @@ function cleanRoute(value: string) {
 function loadRoute() {
   try { const saved = cleanRoute(localStorage.getItem(routeKey) ?? ''); return routePattern.test(saved) ? saved : '' } catch { return '' }
 }
+// Route QR: "SCANEX-ROUTE:C31" (recommended) or a plain route such as "C31", "CN2", "C01(1)".
+// Plain values must look like a route so a QR from another label is not taken as a route.
+const routeQrPrefix = 'SCANEX-ROUTE:'
+const plainRoutePattern = /^C[A-Z0-9]{1,3}(\([0-9]{1,2}\))?$/
+function parseRouteQr(text: string) {
+  const raw = text.normalize('NFKC').trim().toUpperCase()
+  const prefixed = raw.startsWith(routeQrPrefix)
+  const value = cleanRoute(prefixed ? raw.slice(routeQrPrefix.length) : raw)
+  if (!routePattern.test(value)) return ''
+  return prefixed || plainRoutePattern.test(value) ? value : ''
+}
+type QrDetector = { detect(source: CanvasImageSource): Promise<{ rawValue: string }[]> }
+type QrDetectorClass = { new (options: { formats: string[] }): QrDetector; getSupportedFormats?: () => Promise<string[]> }
 const queueKey = 'scanex.loading.ocr-test.v1'
 const apiBase = ((import.meta as ImportMeta & { env?: { VITE_SCANEX_API_URL?: string } }).env?.VITE_SCANEX_API_URL ?? '').trim().replace(/\/+$/, '')
 function loadRows(): TestRow[] {
@@ -357,26 +370,6 @@ function findAnchorRegions(frame: HTMLCanvasElement): AnchorRead[] {
   }
   return out
 }
-// Guide frame preview with the Dealer box and the Part No. strip outlined (check panel).
-function anchorPreview(frame: HTMLCanvasElement, anchor: AnchorRead) {
-  const canvas = document.createElement('canvas')
-  canvas.width = 360
-  canvas.height = Math.round(360 * frame.height / frame.width)
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return ''
-  ctx.drawImage(frame, 0, 0, canvas.width, canvas.height)
-  const k = canvas.width / frame.width
-  ctx.lineWidth = 2
-  for (const [quad, color] of [[anchor.box, '#e11d48'], [anchor.strip, '#2563eb']] as const) {
-    ctx.strokeStyle = color
-    ctx.beginPath()
-    quad.forEach(([x, y], i) => (i ? ctx.lineTo(x * k, y * k) : ctx.moveTo(x * k, y * k)))
-    ctx.closePath()
-    ctx.stroke()
-  }
-  return canvas.toDataURL('image/jpeg', 0.7)
-}
-
 // Find the label in the guide crop and return straightened candidates (tilt and angle corrected).
 // Up to two guesses: see findLabelQuads.
 function findPhotoLabels(image: HTMLCanvasElement): HTMLCanvasElement[] {
@@ -598,38 +591,6 @@ async function readDealerField(worker: Worker, label: HTMLCanvasElement, active:
 }
 
 const partBox = [0.025, 0.35, 0.43, 0.54] as const
-// Small preview of the straightened label with the OCR boxes drawn on it (for the check panel).
-function labelPreview(label: HTMLCanvasElement) {
-  const canvas = document.createElement('canvas')
-  canvas.width = 360
-  canvas.height = Math.round(360 * label.height / label.width)
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return ''
-  ctx.drawImage(label, 0, 0, canvas.width, canvas.height)
-  const box = (b: readonly [number, number, number, number], color: string) => {
-    ctx.strokeStyle = color
-    ctx.lineWidth = 2
-    ctx.strokeRect(b[0] * canvas.width, b[1] * canvas.height, (b[2] - b[0]) * canvas.width, (b[3] - b[1]) * canvas.height)
-  }
-  box(partBox, '#2563eb')
-  box(dealerBox, '#16a34a')
-  box(dealerBoxShifted, '#f59e0b')
-  const anchored = anchorBoxesFor(label)
-  if (anchored) { box(anchored.dealer, '#e11d48'); box(anchored.part, '#e11d48') }
-  return canvas.toDataURL('image/jpeg', 0.7)
-}
-function framePreview(frame: HTMLCanvasElement) {
-  const canvas = document.createElement('canvas')
-  canvas.width = 240
-  canvas.height = Math.round(240 * frame.height / frame.width)
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return ''
-  ctx.drawImage(frame, 0, 0, canvas.width, canvas.height)
-  return canvas.toDataURL('image/jpeg', 0.6)
-}
-type Check = { ocr: number; fast: boolean; frames: number; found: number; reads: number; saved: number; ms: number; dealer: string; part: string; rawDealer: string; rawPart: string; label: string; frame: string; seeing: boolean }
-const emptyCheck: Check = { ocr: 0, fast: false, frames: 0, found: 0, reads: 0, saved: 0, ms: 0, dealer: '', part: '', rawDealer: '', rawPart: '', label: '', frame: '', seeing: false }
-
 function releaseWorker(worker: Worker | null) {
   if (worker) void worker.terminate().catch(() => undefined)
 }
@@ -643,24 +604,39 @@ function cameraError(error: unknown) {
   return 'เปิดกล้องไม่สำเร็จ กรุณาลองอีกครั้ง'
 }
 
-// Short beep as a WAV data URI: plays through <audio>, which Android unlocks on the first tap.
-function makeBeepUri() {
-  const rate = 22050, length = Math.round(rate * 0.14)
-  const bytes = new Uint8Array(44 + length)
+// Short tones as WAV data URIs: played through <audio>, which Android unlocks on the first tap.
+// [frequency Hz, start s, length s, square wave]
+type Tone = readonly [number, number, number, boolean]
+function makeToneUri(tones: readonly Tone[]) {
+  const rate = 22050
+  const total = Math.max(...tones.map(([, start, len]) => start + len))
+  const length = Math.round(rate * total)
+  const bytes = new Uint8Array(44 + length).fill(128, 44)
   const view = new DataView(bytes.buffer)
   const text = (offset: number, value: string) => { for (let i = 0; i < value.length; i++) bytes[offset + i] = value.charCodeAt(i) }
   text(0, 'RIFF'); view.setUint32(4, 36 + length, true); text(8, 'WAVEfmt ')
   view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true)
   view.setUint32(24, rate, true); view.setUint32(28, rate, true); view.setUint16(32, 1, true); view.setUint16(34, 8, true)
   text(36, 'data'); view.setUint32(40, length, true)
-  for (let i = 0; i < length; i++) {
-    const fade = Math.min(1, i / 200, (length - i) / 400)
-    bytes[44 + i] = 128 + Math.round(110 * fade * Math.sin(2 * Math.PI * 1500 * i / rate))
+  for (const [freq, start, len, square] of tones) {
+    const from = Math.round(start * rate), count = Math.round(len * rate)
+    for (let i = 0; i < count && from + i < length; i++) {
+      const fade = Math.min(1, i / 200, (count - i) / 400)
+      const wave = Math.sin(2 * Math.PI * freq * i / rate)
+      bytes[44 + from + i] = 128 + Math.round((square ? 70 * Math.sign(wave) : 110 * wave) * fade)
+    }
   }
   let binary = ''
   for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
   return `data:audio/wav;base64,${btoa(binary)}`
 }
+// ติ๊ด = saved · ติ๊ด ติ๊ด = check the screen (duplicate) · ปู๊ด = refused (not a route QR)
+const tones = {
+  ok: [[1500, 0, 0.14, false]],
+  dup: [[1500, 0, 0.11, false], [1500, 0.22, 0.11, false]],
+  err: [[300, 0, 0.55, true]],
+} as const satisfies Record<string, readonly Tone[]>
+type Sound = keyof typeof tones
 
 const syncErrors: Record<string, string> = {
   origin_not_allowed: 'API ไม่อนุญาต URL ของแอปนี้ (ตรวจ SCANEX_ORIGIN)',
@@ -670,7 +646,7 @@ const syncErrors: Record<string, string> = {
   busy_retry: 'ระบบไม่ว่าง ลองใหม่อีกครั้ง',
 }
 
-type Flash = '' | 'ok' | 'dup'
+type Flash = '' | Sound
 // Same Dealer + Part No. read again within this time is the same label still in view.
 const sameLabelHoldMs = 4000
 
@@ -679,7 +655,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   const guideRef = useRef<HTMLDivElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const workerRef = useRef<Worker | null>(null)
-  const beepRef = useRef<HTMLAudioElement | null>(null)
+  const soundsRef = useRef<Record<Sound, HTMLAudioElement> | null>(null)
   const loopId = useRef(0)
   const syncBusy = useRef(false)
   const [rows, setRows] = useState<TestRow[]>(loadRows)
@@ -696,8 +672,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   const [selected, setSelected] = useState<string[]>([])
   const [syncing, setSyncing] = useState(false)
   const [syncStatus, setSyncStatus] = useState('')
-  const [check, setCheck] = useState<Check>(emptyCheck)
-  const [showCheck, setShowCheck] = useState(true)
+  const [mode, setMode] = useState<'label' | 'route'>('label')
   const [torchAvailable, setTorchAvailable] = useState(false)
   const [torchOn, setTorchOn] = useState(false)
   const pending = rows.filter(row => !row.synced).length
@@ -745,12 +720,21 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     try { if (routePattern.test(next)) localStorage.setItem(routeKey, next) } catch { /* optional */ }
   }
 
-  function signal(kind: Flash) {
+  function unlockSounds() {
+    if (!soundsRef.current) {
+      soundsRef.current = { ok: new Audio(makeToneUri(tones.ok)), dup: new Audio(makeToneUri(tones.dup)), err: new Audio(makeToneUri(tones.err)) }
+    }
+    for (const audio of Object.values(soundsRef.current)) {
+      audio.volume = 0
+      void audio.play().then(() => { audio.pause(); audio.currentTime = 0; audio.volume = 1 }).catch(() => { audio.volume = 1 })
+    }
+  }
+
+  function signal(kind: Sound) {
     setFlash(kind)
     window.setTimeout(() => setFlash(''), 700)
-    try { navigator.vibrate?.(kind === 'ok' ? 120 : [60, 60, 60]) } catch { /* optional */ }
-    if (kind !== 'ok') return
-    const audio = beepRef.current
+    try { navigator.vibrate?.(kind === 'ok' ? 120 : kind === 'dup' ? [80, 80, 80] : 400) } catch { /* optional */ }
+    const audio = soundsRef.current?.[kind]
     if (audio) { audio.currentTime = 0; void audio.play().catch(() => undefined) }
   }
 
@@ -823,8 +807,6 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     let armed = true, emptyFrames = 0, lastKey = '', lastSeenAt = 0
     // A reading is saved only when two consecutive frames agree: a one-off OCR misread is not saved.
     let pendingKey = ''
-    const stat = { frames: 0, found: 0, reads: 0, saved: 0 }
-    setCheck(emptyCheck)
     setStatus('กำลังโหลดตัวอ่าน…')
     let worker: Worker
     try { worker = await getWorker() } catch {
@@ -839,11 +821,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       let anchors: AnchorRead[] = []
       let frame: HTMLCanvasElement | null = null
       try { frame = cropLabel(video, guide); anchors = findAnchorRegions(frame); if (!anchors.length) labels = findPhotoLabels(frame) } catch { labels = []; anchors = [] }
-      stat.frames++
       if (!labels.length && !anchors.length) {
-        // Every ~2 s show what the camera sees inside the guide, to check focus / glare.
-        if (frame && stat.frames % 10 === 1) { const preview = framePreview(frame); setCheck(c => ({ ...c, ...stat, frame: preview, seeing: false })) }
-        else setCheck(c => ({ ...c, ...stat, seeing: false }))
         pendingKey = ''
         // Label must be out of view ~1 s before the next label is accepted.
         if (++emptyFrames >= 6) armed = true
@@ -851,23 +829,19 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         continue
       }
       emptyFrames = 0
-      stat.found++
-      if (!armed && Date.now() - lastSeenAt < 1500) { setCheck(c => ({ ...c, ...stat, seeing: true })); continue }
+      if (!armed && Date.now() - lastSeenAt < 1500) continue
       setStatus('กำลังอ่าน…')
-      const started = performance.now()
       // Main: Dealer box anchor. Check: fixed label boxes. If both read a field, values must match.
-      let ocrCalls = 0
-      const counted = { recognize: (image: HTMLCanvasElement) => { ocrCalls++; return worker.recognize(image) } } as unknown as Worker
       let byBox: { reading: Reading; anchor: AnchorRead } | null = null
       let byLabel: { reading: Reading; label: HTMLCanvasElement } | null = null
       try {
-        if (anchors.length) byBox = await readAnchors(counted, anchors, active)
+        if (anchors.length) byBox = await readAnchors(worker, anchors, active)
         const box = byBox?.reading
         const boxComplete = Boolean(box && !box.conflict && box.dealerCode && box.partNo)
         if (active() && !box?.conflict) {
           if (anchors.length && frame) labels = findPhotoLabels(frame)
           // Box read complete: one quick cross-check with fixed boxes. Otherwise: full label-edge read.
-          if (labels.length) byLabel = await readLabels(counted, boxComplete ? labels.slice(0, 1) : labels, active, !boxComplete)
+          if (labels.length) byLabel = await readLabels(worker, boxComplete ? labels.slice(0, 1) : labels, active, !boxComplete)
         }
       } catch { byBox = null; byLabel = null }
       if (!active()) return
@@ -881,12 +855,6 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       } : null
       // Both methods read the same values in this frame: confirmed now, no need to wait for a second frame.
       const confirmed = Boolean(reading && !reading.conflict && a && b && a.dealerCode && a.partNo && a.dealerCode === b.dealerCode && a.partNo === b.partNo)
-      const preview = byBox && frame ? anchorPreview(frame, byBox.anchor) : labelPreview(byLabel?.label ?? labels[0] ?? frame!)
-      stat.reads++
-      const lines = (reading?.ocrText ?? '').split('\n')
-      const rawDealer = [lines[0], lines[2]].filter(Boolean).join(' · '), rawPart = [lines[1], lines[3]].filter(Boolean).join(' · ')
-      setCheck(c => ({ ...c, ...stat, seeing: true, ocr: ocrCalls, fast: confirmed, ms: Math.round(performance.now() - started), label: preview,
-        dealer: reading?.dealerCode ?? '', part: reading?.partNo ?? '', rawDealer, rawPart }))
       if (!reading || reading.conflict || !reading.dealerCode || !reading.partNo) { pendingKey = ''; continue }
       if (confirmed) pendingKey = ''
       const key = `${reading.dealerCode}|${reading.partNo}`
@@ -919,23 +887,77 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         scannedAt: new Date().toISOString(), synced: false, route: scanRoute }
       try { saveRows([...rowsRef.current, row]) } catch { setStatus('บันทึกในเครื่องไม่ได้'); continue }
       lastSeenAt = Date.now()
-      stat.saved++
-      setCheck(c => ({ ...c, ...stat }))
       setLast(row)
       setStatus('บันทึกแล้ว')
       signal('ok')
     }
   }
 
-  async function openCamera() {
-    if (streamRef.current || !routeOk) return
+  // Route QR: Android Chrome's built-in reader when available, otherwise ZXing.
+  async function runRouteLoop(id: number) {
+    const active = () => id === loopId.current
+    const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms))
+    let detector: QrDetector | null = null
+    let zxing: { decodeFromCanvas(canvas: HTMLCanvasElement): { getText(): string } } | null = null
+    const Native = (window as unknown as { BarcodeDetector?: QrDetectorClass }).BarcodeDetector
+    try {
+      if (Native && (!Native.getSupportedFormats || (await Native.getSupportedFormats()).includes('qr_code'))) detector = new Native({ formats: ['qr_code'] })
+    } catch { detector = null }
+    if (!detector) {
+      try {
+        const { BrowserQRCodeReader } = await import('@zxing/browser')
+        zxing = new BrowserQRCodeReader()
+      } catch {
+        if (active()) { setStatus('โหลดตัวอ่าน QR ไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วลองใหม่'); stopCamera() }
+        return
+      }
+    }
+    if (!active()) return
+    setStatus('เล็ง QR Route ให้อยู่ในกล้อง')
+    let lastBad = '', lastBadAt = 0
+    const canvas = document.createElement('canvas')
+    while (active()) {
+      await sleep(150)
+      const video = videoRef.current
+      if (!active() || !video || video.readyState < 2) continue
+      let texts: string[] = []
+      try {
+        if (detector) texts = (await detector.detect(video)).map(code => code.rawValue)
+        else if (zxing) {
+          const scale = Math.min(1, 960 / video.videoWidth)
+          canvas.width = Math.round(video.videoWidth * scale)
+          canvas.height = Math.round(video.videoHeight * scale)
+          canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
+          try { texts = [zxing.decodeFromCanvas(canvas).getText()] } catch { texts = [] }
+        }
+      } catch { texts = [] }
+      if (!active()) return
+      if (!texts.length) continue
+      const found = texts.map(parseRouteQr).find(Boolean)
+      if (found) {
+        changeRoute(found)
+        signal('ok')
+        stopCamera()
+        setStatus(`Route ${found}`)
+        return
+      }
+      // Another QR (e.g. Shipping MU Label): refuse, warn once every few seconds.
+      if (texts[0] !== lastBad || Date.now() - lastBadAt > 2500) {
+        lastBad = texts[0]
+        lastBadAt = Date.now()
+        setStatus('QR นี้ไม่ใช่ Route')
+        signal('err')
+      }
+    }
+  }
+
+  async function startCamera(kind: 'label' | 'route') {
+    if (streamRef.current || (kind === 'label' && !routeOk)) return
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) { setStatus('ต้องเปิดผ่าน HTTPS'); return }
-    // Unlock sound during this tap.
-    if (!beepRef.current) beepRef.current = new Audio(makeBeepUri())
-    const audio = beepRef.current
-    audio.volume = 0
-    void audio.play().then(() => { audio.pause(); audio.currentTime = 0; audio.volume = 1 }).catch(() => { audio.volume = 1 })
+    // Unlock sounds during this tap.
+    unlockSounds()
     const id = ++loopId.current
+    setMode(kind)
     setStatus('กำลังเปิดกล้อง…')
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -955,7 +977,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       video.srcObject = stream
       setScanning(true)
       await video.play()
-      void runLoop(id)
+      void (kind === 'label' ? runLoop(id) : runRouteLoop(id))
     } catch (error) {
       if (id !== loopId.current) return
       stopCamera()
@@ -1037,50 +1059,34 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     ? { background: 'rgba(22,163,74,.55)', color: '#fff' }
     : flash === 'dup'
       ? { background: 'rgba(234,138,22,.55)', color: '#fff' }
-      : { background: 'rgba(0,0,0,0)', color: 'transparent' }
+      : flash === 'err'
+        ? { background: 'rgba(220,38,38,.55)', color: '#fff' }
+        : { background: 'rgba(0,0,0,0)', color: 'transparent' }
 
   return (
     <main className="scanex-loading" lang="th">
       <button type="button" className="scanex-loading__back" onClick={() => { stopCamera(); onBack() }}>กลับหน้าหลัก</button>
       <h1>Loading Scan</h1>
-      <label style={{ display: 'block', margin: '12px 0' }}>
-        <span style={{ display: 'block', fontWeight: 700, marginBottom: 6 }}>Route</span>
-        <input value={route} placeholder="เช่น C31" maxLength={20} autoCapitalize="characters" autoComplete="off"
-          onChange={(event: { currentTarget: HTMLInputElement }) => changeRoute(event.currentTarget.value)}
-          style={{ width: '100%', boxSizing: 'border-box', minHeight: 48, padding: '8px 12px', borderRadius: 10, border: `2px solid ${routeOk ? '#45c8ec' : '#e0a33a'}`, fontSize: '1.2rem', fontWeight: 700 }} />
-      </label>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '12px 0' }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <span style={{ display: 'block', fontWeight: 700, marginBottom: 6 }}>Route</span>
+          <output aria-live="polite" style={{ display: 'block', minHeight: 48, padding: '8px 12px', boxSizing: 'border-box', borderRadius: 10, border: `2px solid ${routeOk ? '#45c8ec' : '#e0a33a'}`, fontSize: '1.2rem', fontWeight: 700, color: routeOk ? undefined : '#f3c46b' }}>
+            {routeOk ? route : 'ยังไม่มี Route'}</output>
+        </div>
+        <button type="button" style={{ width: 'auto', alignSelf: 'flex-end', minHeight: 48 }} disabled={scanning} onClick={() => void startCamera('route')}>สแกน Route</button>
+      </div>
       <div className="scanex-loading__stage" hidden={!scanning}>
         <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
-        <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
-        <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ซ้ำ?' : '✓'}</div>
+        <div ref={guideRef} className="scanex-loading__guide" hidden={mode === 'route'} style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
+        <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ซ้ำ?' : flash === 'err' ? '✕' : '✓'}</div>
       </div>
       <p className="scanex-loading__status" role="status" aria-live="polite">{status}</p>
       {scanning
         ? <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" style={{ flex: 2 }} onClick={stopCamera}>หยุดสแกน</button>
+            <button type="button" style={{ flex: 2 }} onClick={stopCamera}>{mode === 'route' ? 'ยกเลิก' : 'หยุดสแกน'}</button>
             {torchAvailable && <button type="button" style={{ flex: 1 }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
           </div>
-        : <button type="button" disabled={!routeOk} onClick={() => void openCamera()}>{routeOk ? 'เริ่มสแกน' : 'ใส่ Route ก่อน'}</button>}
-      {scanning && <section aria-label="ข้อมูลตรวจสอบ" style={{ margin: '10px 0', padding: 10, borderRadius: 10, background: '#0b1d33', fontSize: '.85rem' }}>
-        <button type="button" style={{ width: 'auto', minHeight: 32, padding: '2px 10px', fontSize: '.8rem' }} onClick={() => setShowCheck(v => !v)}>
-          {showCheck ? 'ซ่อนข้อมูลตรวจสอบ' : 'แสดงข้อมูลตรวจสอบ'}</button>
-        {showCheck && <>
-          <p style={{ margin: '8px 0' }}>
-            เฟรม {check.frames} · เจอฉลาก {check.found} ({check.frames ? Math.round(check.found * 100 / check.frames) : 0}%) · อ่าน {check.reads} ครั้ง · บันทึก {check.saved}
-            {check.ms > 0 && <> · อ่านล่าสุด {(check.ms / 1000).toFixed(1)} วิ (OCR {check.ocr} ครั้ง{check.fast ? ', ยืนยันในเฟรมเดียว' : ''})</>}
-          </p>
-          {!check.seeing && check.frame && <>
-            <p style={{ margin: '0 0 4px', color: '#fbbf24' }}>ตอนนี้หาฉลากไม่เจอ ภาพในกรอบ:</p>
-            <img src={check.frame} alt="ภาพในกรอบเล็ง" style={{ display: 'block', width: '100%', maxWidth: 240, borderRadius: 6, marginBottom: 8 }} />
-          </>}
-          {check.label && <>
-            <p style={{ margin: '0 0 4px' }}>อ่านครั้งล่าสุด (แดง = กรอบ Dealer, น้ำเงิน = แถว Part No.):</p>
-            <img src={check.label} alt="ฉลากที่ระบบดัดตรงแล้ว พร้อมกรอบที่ใช้อ่าน" style={{ display: 'block', width: '100%', maxWidth: 360, borderRadius: 6 }} />
-            <p style={{ margin: '6px 0 2px' }}><span style={{ color: '#4ade80' }}>■ Dealer</span> {check.dealer || '✗'} <span style={{ color: '#94a3b8' }}>อ่านได้: “{check.rawDealer}”</span></p>
-            <p style={{ margin: 0 }}><span style={{ color: '#60a5fa' }}>■ Part</span> {check.part || '✗'} <span style={{ color: '#94a3b8' }}>อ่านได้: “{check.rawPart}”</span></p>
-          </>}
-        </>}
-      </section>}
+        : <button type="button" disabled={!routeOk} onClick={() => void startCamera('label')}>{routeOk ? 'เริ่มสแกน' : 'สแกน Route ก่อน'}</button>}
       {repeat && <div role="alertdialog" aria-labelledby="scanex-repeat" style={{ margin: '12px 0', padding: 14, borderRadius: 14, background: '#4a3312', border: '2px solid #e0a33a' }}>
         <p id="scanex-repeat" style={{ margin: '0 0 10px', fontWeight: 700 }}>
           พบอะไหล่ซ้ำ<br />{repeat.dealerCode} | {repeat.partNo}<br />

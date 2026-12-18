@@ -627,8 +627,8 @@ function framePreview(frame: HTMLCanvasElement) {
   ctx.drawImage(frame, 0, 0, canvas.width, canvas.height)
   return canvas.toDataURL('image/jpeg', 0.6)
 }
-type Check = { frames: number; found: number; reads: number; saved: number; ms: number; dealer: string; part: string; rawDealer: string; rawPart: string; label: string; frame: string; seeing: boolean }
-const emptyCheck: Check = { frames: 0, found: 0, reads: 0, saved: 0, ms: 0, dealer: '', part: '', rawDealer: '', rawPart: '', label: '', frame: '', seeing: false }
+type Check = { ocr: number; fast: boolean; frames: number; found: number; reads: number; saved: number; ms: number; dealer: string; part: string; rawDealer: string; rawPart: string; label: string; frame: string; seeing: boolean }
+const emptyCheck: Check = { ocr: 0, fast: false, frames: 0, found: 0, reads: 0, saved: 0, ms: 0, dealer: '', part: '', rawDealer: '', rawPart: '', label: '', frame: '', seeing: false }
 
 function releaseWorker(worker: Worker | null) {
   if (worker) void worker.terminate().catch(() => undefined)
@@ -765,13 +765,13 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
 
   // Read one straightened label two ways: fixed boxes, and boxes anchored on the printed Dealer box.
   // Each field must agree when both ways read it; a disagreement is a conflict (not saved).
-  async function readLabel(worker: Worker, label: HTMLCanvasElement, active: () => boolean): Promise<Reading | null> {
+  async function readLabel(worker: Worker, label: HTMLCanvasElement, active: () => boolean, withAnchor = true): Promise<Reading | null> {
     const dealer = await readDealerField(worker, label, active)
     if (!dealer || !active()) return null
     const part = await readOcrField(worker, stickerRegion(label, partBox, 460), parsePart, active)
     if (!part || !active()) return null
     let dealerA = '', partA = '', rawA = '', conflictA = false
-    const boxes = anchorBoxesFor(label)
+    const boxes = withAnchor ? anchorBoxesFor(label) : null
     if (boxes) {
       const ad = await readOcrField(worker, stickerRegion(label, boxes.dealer, 348), parseDealer, active)
       if (!ad || !active()) return null
@@ -805,10 +805,10 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   }
 
   // Try each label candidate; stop at the first complete reading without conflict.
-  async function readLabels(worker: Worker, labels: HTMLCanvasElement[], active: () => boolean) {
+  async function readLabels(worker: Worker, labels: HTMLCanvasElement[], active: () => boolean, withAnchor = true) {
     let fallback: { reading: Reading; label: HTMLCanvasElement } | null = null
     for (const label of labels) {
-      const reading = await readLabel(worker, label, active)
+      const reading = await readLabel(worker, label, active, withAnchor)
       if (!reading || !active()) return null
       if (!reading.conflict && reading.dealerCode && reading.partNo) return { reading, label }
       if (!fallback || reading.conflict || reading.dealerCode || reading.partNo) fallback = { reading, label }
@@ -838,7 +838,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       let labels: HTMLCanvasElement[] = []
       let anchors: AnchorRead[] = []
       let frame: HTMLCanvasElement | null = null
-      try { frame = cropLabel(video, guide); anchors = findAnchorRegions(frame); labels = findPhotoLabels(frame) } catch { labels = []; anchors = [] }
+      try { frame = cropLabel(video, guide); anchors = findAnchorRegions(frame); if (!anchors.length) labels = findPhotoLabels(frame) } catch { labels = []; anchors = [] }
       stat.frames++
       if (!labels.length && !anchors.length) {
         // Every ~2 s show what the camera sees inside the guide, to check focus / glare.
@@ -855,12 +855,20 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       if (!armed && Date.now() - lastSeenAt < 1500) { setCheck(c => ({ ...c, ...stat, seeing: true })); continue }
       setStatus('กำลังอ่าน…')
       const started = performance.now()
-      // Main: Dealer box anchor. Check: label-edge method. If both read a field, values must match.
+      // Main: Dealer box anchor. Check: fixed label boxes. If both read a field, values must match.
+      let ocrCalls = 0
+      const counted = { recognize: (image: HTMLCanvasElement) => { ocrCalls++; return worker.recognize(image) } } as unknown as Worker
       let byBox: { reading: Reading; anchor: AnchorRead } | null = null
       let byLabel: { reading: Reading; label: HTMLCanvasElement } | null = null
       try {
-        if (anchors.length) byBox = await readAnchors(worker, anchors, active)
-        if (active() && labels.length) byLabel = await readLabels(worker, labels, active)
+        if (anchors.length) byBox = await readAnchors(counted, anchors, active)
+        const box = byBox?.reading
+        const boxComplete = Boolean(box && !box.conflict && box.dealerCode && box.partNo)
+        if (active() && !box?.conflict) {
+          if (anchors.length && frame) labels = findPhotoLabels(frame)
+          // Box read complete: one quick cross-check with fixed boxes. Otherwise: full label-edge read.
+          if (labels.length) byLabel = await readLabels(counted, boxComplete ? labels.slice(0, 1) : labels, active, !boxComplete)
+        }
       } catch { byBox = null; byLabel = null }
       if (!active()) return
       const a = byBox?.reading, b = byLabel?.reading
@@ -871,15 +879,18 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         ocrText: [a?.ocrText, b?.ocrText].filter(Boolean).join('\n'),
         conflict: Boolean(a?.conflict || b?.conflict || disagree(a?.dealerCode, b?.dealerCode) || disagree(a?.partNo, b?.partNo)),
       } : null
+      // Both methods read the same values in this frame: confirmed now, no need to wait for a second frame.
+      const confirmed = Boolean(reading && !reading.conflict && a && b && a.dealerCode && a.partNo && a.dealerCode === b.dealerCode && a.partNo === b.partNo)
       const preview = byBox && frame ? anchorPreview(frame, byBox.anchor) : labelPreview(byLabel?.label ?? labels[0] ?? frame!)
       stat.reads++
       const lines = (reading?.ocrText ?? '').split('\n')
       const rawDealer = [lines[0], lines[2]].filter(Boolean).join(' · '), rawPart = [lines[1], lines[3]].filter(Boolean).join(' · ')
-      setCheck(c => ({ ...c, ...stat, seeing: true, ms: Math.round(performance.now() - started), label: preview,
+      setCheck(c => ({ ...c, ...stat, seeing: true, ocr: ocrCalls, fast: confirmed, ms: Math.round(performance.now() - started), label: preview,
         dealer: reading?.dealerCode ?? '', part: reading?.partNo ?? '', rawDealer, rawPart }))
       if (!reading || reading.conflict || !reading.dealerCode || !reading.partNo) { pendingKey = ''; continue }
+      if (confirmed) pendingKey = ''
       const key = `${reading.dealerCode}|${reading.partNo}`
-      if (key !== lastKey || armed) {
+      if (!confirmed && (key !== lastKey || armed)) {
         if (pendingKey !== key) {
           pendingKey = key
           setStatus('กำลังยืนยัน…')
@@ -1056,7 +1067,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         {showCheck && <>
           <p style={{ margin: '8px 0' }}>
             เฟรม {check.frames} · เจอฉลาก {check.found} ({check.frames ? Math.round(check.found * 100 / check.frames) : 0}%) · อ่าน {check.reads} ครั้ง · บันทึก {check.saved}
-            {check.ms > 0 && <> · อ่านล่าสุด {(check.ms / 1000).toFixed(1)} วิ</>}
+            {check.ms > 0 && <> · อ่านล่าสุด {(check.ms / 1000).toFixed(1)} วิ (OCR {check.ocr} ครั้ง{check.fast ? ', ยืนยันในเฟรมเดียว' : ''})</>}
           </p>
           {!check.seeing && check.frame && <>
             <p style={{ margin: '0 0 4px', color: '#fbbf24' }}>ตอนนี้หาฉลากไม่เจอ ภาพในกรอบ:</p>

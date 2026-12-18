@@ -66,13 +66,14 @@ function polygonArea(q: Quad) {
 const dist = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1])
 
 // Find the 4 corners of a bright label, even when tilted (about ±40°) or shot at an angle.
-function findLabelQuad(data: Uint8ClampedArray, w: number, h: number): Quad | null {
+function findLabelQuads(data: Uint8ClampedArray, w: number, h: number): Quad[] {
   const queue = new Int32Array(w * h)
   const histogram = new Uint32Array(256)
   for (let p = 0; p < data.length; p += 4) histogram[Math.min(data[p], data[p + 1], data[p + 2])]++
   let seen = 0, p90 = 255
   for (let v = 0; v < 256; v++) { seen += histogram[v]; if (seen >= w * h * 0.9) { p90 = v; break } }
-  let best: { quad: Quad; area: number } | null = null
+  let largest: { quad: Quad; area: number; score: number } | null = null
+  let shaped: { quad: Quad; area: number; score: number } | null = null
   const thresholds = [...new Set([165, 135, 195, p90 - 15, p90 - 30, p90 - 50].map(t => Math.round(t)).filter(t => t >= 60 && t <= 230))]
   for (const threshold of thresholds) {
     const mask = new Uint8Array(w * h)
@@ -81,7 +82,7 @@ function findLabelQuad(data: Uint8ClampedArray, w: number, h: number): Quad | nu
       const r = data[p], g = data[p + 1], b = data[p + 2]
       if (Math.min(r, g, b) >= threshold && b >= r - 24) mask[i] = 1
     }
-    const candidates: { quad: Quad; area: number }[] = []
+    const candidates: { quad: Quad; area: number; score: number }[] = []
     for (let i = 0; i < mask.length; i++) {
       if (!mask[i]) continue
       let head = 0, tail = 0
@@ -123,15 +124,20 @@ function findLabelQuad(data: Uint8ClampedArray, w: number, h: number): Quad | nu
       // Beyond ~35° the corner estimate gets unreliable and OCR can return a wrong but valid-looking code.
       const tilt = (a: Point, b: Point) => Math.abs(Math.atan2(b[1] - a[1], b[0] - a[0])) * 180 / Math.PI
       if (tilt(quad[0], quad[1]) > maxTiltDeg || tilt(quad[3], quad[2]) > maxTiltDeg) continue
-      candidates.push({ quad, area })
+      // Prefer the label's own ~2.95 : 1 shape: a bright box face around the label is larger but squarer.
+      const score = -Math.abs(Math.log(width / height / labelAspect)) + 0.3 * Math.min(1, tail / area)
+      candidates.push({ quad, area, score })
     }
     candidates.sort((a, b) => b.area - a.area)
     // Two similar labels in view: ambiguous, skip this frame rather than guess which one.
-    if (candidates[1] && candidates[1].area >= candidates[0].area * 0.55) return null
-    if (candidates[0] && (!best || candidates[0].area > best.area)) best = candidates[0]
+    if (candidates[1] && candidates[1].area >= candidates[0].area * 0.55) return []
+    if (candidates[0] && (!largest || candidates[0].area > largest.area)) largest = candidates[0]
+    if (candidates[0] && (!shaped || candidates[0].score > shaped.score)) shaped = candidates[0]
   }
-  // Keep the largest valid label over all brightness levels: a shaded side can drop out at a high level.
-  return best ? best.quad : null
+  // Two guesses over all brightness levels: the largest shape (a shaded edge can drop out at high levels)
+  // and the most label-shaped one (a bright box face around the label is larger but squarer).
+  if (!largest || !shaped) return []
+  return largest === shaped ? [largest.quad] : [largest.quad, shaped.quad]
 }
 
 // Homography mapping the unit square (0..1) to the quad.
@@ -180,28 +186,108 @@ function warpSize(quad: Quad, scale: number) {
   return [W, Math.round(W / labelAspect)] as const
 }
 
-// Find the label in the guide crop and return it straightened (tilt and angle corrected).
-function findPhotoLabel(image: HTMLCanvasElement) {
+
+// Find the label in the guide crop and return straightened candidates (tilt and angle corrected).
+// Up to two guesses: see findLabelQuads.
+function findPhotoLabels(image: HTMLCanvasElement): HTMLCanvasElement[] {
   const scale = Math.min(1, 420 / Math.max(image.width, image.height))
   const small = document.createElement('canvas')
   small.width = Math.max(1, Math.round(image.width * scale))
   small.height = Math.max(1, Math.round(image.height * scale))
   const ctx = small.getContext('2d')
   const source = image.getContext('2d')
-  if (!ctx || !source) return null
+  if (!ctx || !source) return []
   ctx.drawImage(image, 0, 0, small.width, small.height)
-  const quad = findLabelQuad(ctx.getImageData(0, 0, small.width, small.height).data, small.width, small.height)
-  if (!quad) return null
-  const fullQuad = quad.map(([x, y]) => [x / scale, y / scale] as Point) as unknown as Quad
-  const [W, H] = warpSize(quad, scale)
-  const pixels = warpQuad(source.getImageData(0, 0, image.width, image.height).data, image.width, image.height, fullQuad, W, H)
-  const label = document.createElement('canvas')
-  label.width = W
-  label.height = H
-  const target = label.getContext('2d')
-  if (!target) return null
-  target.putImageData(new ImageData(pixels, W, H), 0, 0)
-  return label
+  const quads = findLabelQuads(ctx.getImageData(0, 0, small.width, small.height).data, small.width, small.height)
+  if (!quads.length) return []
+  const pixelsIn = source.getImageData(0, 0, image.width, image.height).data
+  const labels: HTMLCanvasElement[] = []
+  for (const quad of quads) {
+    const fullQuad = quad.map(([x, y]) => [x / scale, y / scale] as Point) as unknown as Quad
+    const [W, H] = warpSize(quad, scale)
+    const label = document.createElement('canvas')
+    label.width = W
+    label.height = H
+    const target = label.getContext('2d')
+    if (!target) continue
+    target.putImageData(new ImageData(warpQuad(pixelsIn, image.width, image.height, fullQuad, W, H), W, H), 0, 0)
+    labels.push(label)
+  }
+  return labels
+}
+
+type Rect = { x0: number; y0: number; x1: number; y1: number } // fractions of the label
+
+// Find the printed box around the Dealer Code inside the straightened label.
+// Its white interior is fully enclosed by dark lines, so it can be located exactly even when
+// the label crop includes cardboard. Part No. sits on the same row, to the left of the box.
+function findDealerBox(data: Uint8ClampedArray, w: number, h: number): Rect | null {
+  const gray = new Uint8Array(w * h)
+  const histogram = new Uint32Array(256)
+  for (let i = 0; i < gray.length; i++) {
+    const p = i * 4
+    gray[i] = Math.min(data[p], data[p + 1], data[p + 2])
+    histogram[gray[i]]++
+  }
+  const pct = (f: number) => { let seen = 0; for (let v = 0; v < 256; v++) { seen += histogram[v]; if (seen >= gray.length * f) return v } return 255 }
+  const paper = pct(0.95)
+  const queue = new Int32Array(w * h)
+  let best: { r: Rect; score: number } | null = null
+  for (const threshold of [paper - 10, paper - 25, paper - 40, paper - 55, paper - 70, paper - 85]) {
+    if (threshold < 50) continue
+    const mask = new Uint8Array(w * h)
+    for (let i = 0; i < mask.length; i++) if (gray[i] >= threshold) mask[i] = 1
+    for (let i = 0; i < mask.length; i++) {
+      if (!mask[i]) continue
+      let head = 0, tail = 0, left = w, right = 0, top = h, bottom = 0
+      mask[i] = 0
+      queue[tail++] = i
+      while (head < tail) {
+        const p = queue[head++], x = p % w, y = (p - x) / w
+        if (x < left) left = x
+        if (x > right) right = x
+        if (y < top) top = y
+        if (y > bottom) bottom = y
+        if (x > 0 && mask[p - 1]) { mask[p - 1] = 0; queue[tail++] = p - 1 }
+        if (x + 1 < w && mask[p + 1]) { mask[p + 1] = 0; queue[tail++] = p + 1 }
+        if (y > 0 && mask[p - w]) { mask[p - w] = 0; queue[tail++] = p - w }
+        if (y + 1 < h && mask[p + w]) { mask[p + w] = 0; queue[tail++] = p + w }
+      }
+      const bw = right - left + 1, bh = bottom - top + 1
+      const aspect = bw / bh, fill = tail / (bw * bh)
+      const cx = (left + right) / 2 / w, cy = (top + bottom) / 2 / h
+      if (bw < w * 0.12 || bw > w * 0.42 || bh < h * 0.08 || bh > h * 0.4) continue
+      if (aspect < 2.3 || aspect > 4.8 || fill < 0.55) continue
+      // Dealer box is right of centre but left of the small code boxes (e.g. C112) at the far right.
+      if (cx < 0.4 || cx > 0.78 || cy < 0.15 || cy > 0.75) continue
+      // Text inside the box reduces fill a little; prefer box-like shapes near the expected 3.4 : 1.
+      const score = fill - Math.abs(aspect - 3.4) * 0.08
+      if (!best || score > best.score) best = { r: { x0: left / w, y0: top / h, x1: (right + 1) / w, y1: (bottom + 1) / h }, score }
+    }
+  }
+  return best ? best.r : null
+}
+
+// OCR regions derived from the dealer box.
+function anchoredBoxes(box: Rect) {
+  const bh = box.y1 - box.y0, bw = box.x1 - box.x0
+  // Stay inside the box by a margin so its border lines are not read as "1" or "|".
+  const dealer = [box.x0 + bw * 0.03, box.y0 + bh * 0.08, box.x1 - bw * 0.03, box.y1 - bh * 0.08] as const
+  const part = [Math.max(0, box.x0 - bw * 2.1), Math.max(0, box.y0 + bh * 0.02), Math.max(0.05, box.x0 - bw * 0.06), Math.min(1, box.y1 - bh * 0.1)] as const
+  return { dealer, part }
+}
+
+// Dealer box located on this label (null if the printed box is not visible).
+function anchorBoxesFor(label: HTMLCanvasElement) {
+  const scale = Math.min(1, 420 / label.width)
+  const small = document.createElement('canvas')
+  small.width = Math.max(1, Math.round(label.width * scale))
+  small.height = Math.max(1, Math.round(label.height * scale))
+  const ctx = small.getContext('2d')
+  if (!ctx) return null
+  ctx.drawImage(label, 0, 0, small.width, small.height)
+  const box = findDealerBox(ctx.getImageData(0, 0, small.width, small.height).data, small.width, small.height)
+  return box ? anchoredBoxes(box) : null
 }
 
 // Coordinates relative to the complete, upright sticker, cropped to its edges.
@@ -281,6 +367,16 @@ function parsePart(text: string) {
   return /^[A-Z0-9]{5}-[A-Z0-9]{5}$/.test(part) ? part : ''
 }
 
+// Anchored Part crop can include the label border: find the code anywhere in the line.
+// Only codes starting with 5 digits count, so stray text can't block a correct fixed-box read.
+function parsePartLoose(text: string) {
+  const line = text.normalize('NFKC').toUpperCase().replace(/[\u2010-\u2015]/g, '-')
+  const pattern = /(?<![A-Z0-9])[0-9]{5}-[A-Z0-9]{5}(?![A-Z0-9])/g
+  // Match with word gaps kept (two separate codes) and with gaps removed (OCR split inside a code).
+  const found = [...new Set([...(line.match(pattern) ?? []), ...(line.replace(/[ \t]/g, '').match(pattern) ?? [])])]
+  return found.length === 1 ? found[0] : ''
+}
+
 // Confidence is a retry signal, not proof that a code is correct.
 const ocrRetryThreshold = 75
 async function readOcrField(worker: Worker, crop: HTMLCanvasElement, parse: (text: string) => string, active: () => boolean) {
@@ -328,6 +424,8 @@ function labelPreview(label: HTMLCanvasElement) {
   box(partBox, '#2563eb')
   box(dealerBox, '#16a34a')
   box(dealerBoxShifted, '#f59e0b')
+  const anchored = anchorBoxesFor(label)
+  if (anchored) { box(anchored.dealer, '#e11d48'); box(anchored.part, '#e11d48') }
   return canvas.toDataURL('image/jpeg', 0.7)
 }
 function framePreview(frame: HTMLCanvasElement) {
@@ -475,12 +573,42 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     return worker
   }
 
+  // Read one straightened label two ways: fixed boxes, and boxes anchored on the printed Dealer box.
+  // Each field must agree when both ways read it; a disagreement is a conflict (not saved).
   async function readLabel(worker: Worker, label: HTMLCanvasElement, active: () => boolean): Promise<Reading | null> {
     const dealer = await readDealerField(worker, label, active)
     if (!dealer || !active()) return null
     const part = await readOcrField(worker, stickerRegion(label, partBox, 460), parsePart, active)
     if (!part || !active()) return null
-    return { dealerCode: dealer.value, partNo: part.value, ocrText: `${dealer.raw}\n${part.raw}`, conflict: dealer.conflict || part.conflict }
+    let dealerA = '', partA = '', rawA = '', conflictA = false
+    const boxes = anchorBoxesFor(label)
+    if (boxes) {
+      const ad = await readOcrField(worker, stickerRegion(label, boxes.dealer, 348), parseDealer, active)
+      if (!ad || !active()) return null
+      const ap = await readOcrField(worker, stickerRegion(label, boxes.part, 460), parsePartLoose, active)
+      if (!ap || !active()) return null
+      dealerA = ad.value; partA = ap.value; conflictA = ad.conflict || ap.conflict
+      rawA = ` · box: ${ad.raw} / ${ap.raw}`
+    }
+    const disagree = (x: string, y: string) => Boolean(x && y && x !== y)
+    return {
+      dealerCode: dealer.value || dealerA,
+      partNo: part.value || partA,
+      ocrText: `${dealer.raw}${rawA}\n${part.raw}`,
+      conflict: dealer.conflict || part.conflict || conflictA || disagree(dealer.value, dealerA) || disagree(part.value, partA),
+    }
+  }
+
+  // Try each label candidate; stop at the first complete reading without conflict.
+  async function readLabels(worker: Worker, labels: HTMLCanvasElement[], active: () => boolean) {
+    let fallback: { reading: Reading; label: HTMLCanvasElement } | null = null
+    for (const label of labels) {
+      const reading = await readLabel(worker, label, active)
+      if (!reading || !active()) return null
+      if (!reading.conflict && reading.dealerCode && reading.partNo) return { reading, label }
+      if (!fallback || reading.conflict || reading.dealerCode || reading.partNo) fallback = { reading, label }
+    }
+    return fallback
   }
 
   // Continuous scan: find label -> OCR Dealer + Part No. -> ask if already scanned in this route -> save.
@@ -502,11 +630,11 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       await sleep(180)
       const video = videoRef.current, guide = guideRef.current
       if (!active() || !video || !guide || video.readyState < 2) continue
-      let label: HTMLCanvasElement | null = null
+      let labels: HTMLCanvasElement[] = []
       let frame: HTMLCanvasElement | null = null
-      try { frame = cropLabel(video, guide); label = findPhotoLabel(frame) } catch { label = null }
+      try { frame = cropLabel(video, guide); labels = findPhotoLabels(frame) } catch { labels = [] }
       stat.frames++
-      if (!label) {
+      if (!labels.length) {
         // Every ~2 s show what the camera sees inside the guide, to check focus / glare.
         if (frame && stat.frames % 10 === 1) { const preview = framePreview(frame); setCheck(c => ({ ...c, ...stat, frame: preview, seeing: false })) }
         else setCheck(c => ({ ...c, ...stat, seeing: false }))
@@ -521,10 +649,11 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       if (!armed && Date.now() - lastSeenAt < 1500) { setCheck(c => ({ ...c, ...stat, seeing: true })); continue }
       setStatus('กำลังอ่าน…')
       const started = performance.now()
-      const preview = labelPreview(label)
-      let reading: Reading | null
-      try { reading = await readLabel(worker, label, active) } catch { reading = null }
+      let result: { reading: Reading; label: HTMLCanvasElement } | null
+      try { result = await readLabels(worker, labels, active) } catch { result = null }
       if (!active()) return
+      const reading = result?.reading ?? null
+      const preview = labelPreview(result?.label ?? labels[0])
       stat.reads++
       const [rawDealer = '', rawPart = ''] = (reading?.ocrText ?? '').split('\n')
       setCheck(c => ({ ...c, ...stat, seeing: true, ms: Math.round(performance.now() - started), label: preview,

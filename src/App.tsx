@@ -1,90 +1,205 @@
 import { useEffect, useState } from 'react'
 import LoadingScanner from './components/LoadingScanner'
+import RouteScanner from './components/RouteScanner'
+import { apiBase, clearRoute, clearSession, loadRoute, loadSession, pendingCount, postApi, saveRoute, saveSession, type Session } from './session'
+import { unlockSounds } from './sound'
 import './App.css'
 
-const queueKey = 'scanex.loading.ocr-test.v1'
-const syncConfigured = Boolean((import.meta as ImportMeta & { env?: { VITE_SCANEX_API_URL?: string } }).env?.VITE_SCANEX_API_URL?.trim())
+type View = 'home' | 'route' | 'load'
+type Points = { total: number; trips: number; recent: { tripKey: string; points: number; awardedAt: string }[] }
 
-function pendingCount(): number | null {
-  try {
-    const stored = localStorage.getItem(queueKey)
-    if (stored === null) return 0
-    const rows: unknown = JSON.parse(stored)
-    if (!Array.isArray(rows)) return null
-    return rows.filter(row => row && row.synced === false &&
-      ['id', 'partNo', 'dealerCode', 'scannedAt'].every(key => typeof row[key] === 'string')).length
-  } catch { return null }
+const loginErrors: Record<string, string> = {
+  invalid_login: 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง',
+  locked: 'ใส่รหัสผิดหลายครั้ง กรุณารอ 15 นาทีแล้วลองใหม่',
+  no_api: 'ยังไม่ได้ตั้งค่า VITE_SCANEX_API_URL',
+  network: 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่',
 }
 
-const iconPaths = {
-  up: 'M12 16V4m-5 5 5-5 5 5M4 15v5h16v-5',
-  down: 'M12 4v12m-5-5 5 5 5-5M4 15v5h16v-5',
-  box: 'm12 3 9 5v8l-9 5-9-5V8l9-5Zm0 18v-8m9-5-9 5-9-5',
-  report: 'M4 19V5m0 14h16M8 14l4-4 3 2 5-6',
-  arrow: 'M4 12h15m-6-6 6 6-6 6',
-  sync: 'M20 11a8 8 0 0 0-14-4L3 10m0-5v5h5m-4 3a8 8 0 0 0 14 4l3-3m0 5v-5h-5',
-} as const
-
-function Icon({ name }: { name: keyof typeof iconPaths }) {
-  return <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={iconPaths[name]} /></svg>
+// Person stacking boxes onto the back of a truck.
+function LoadIcon() {
+  return <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="30" y="14" width="30" height="30" rx="2" /><path d="M30 44h30M36 44v6M54 44v6" />
+    <rect x="38" y="28" width="9" height="9" /><rect x="48" y="28" width="9" height="9" /><rect x="43" y="19" width="9" height="9" />
+    <circle cx="12" cy="14" r="4" /><path d="M12 18v14l-5 14M12 32l5 14M12 22l10 4" /><rect x="19" y="21" width="8" height="8" />
+  </svg>
+}
+// Person holding a clipboard, checking.
+function CheckIcon() {
+  return <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="20" cy="12" r="5" /><path d="M20 17v18l-6 18M20 35l6 18M20 23l12 6" />
+    <rect x="32" y="16" width="22" height="30" rx="2" /><path d="M38 16v-3h10v3M37 26l3 3 5-6M37 37h12" />
+  </svg>
+}
+function ListIcon() {
+  return <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+    <rect x="10" y="10" width="44" height="44" rx="4" /><path d="M18 22h6M30 22h16M18 32h6M30 32h16M18 42h6M30 42h16" />
+  </svg>
+}
+function ReportIcon() {
+  return <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+    <path d="M10 54h44" /><rect x="16" y="34" width="8" height="16" /><rect x="28" y="24" width="8" height="26" /><rect x="40" y="14" width="8" height="36" />
+  </svg>
 }
 
-function App() {
-  const [loadingScan, setLoadingScan] = useState(false)
-  const [pending, setPending] = useState(pendingCount)
-  useEffect(() => {
-    if (loadingScan) return
-    const refresh = () => setPending(pendingCount())
-    refresh()
-    window.addEventListener('storage', refresh)
-    window.addEventListener('focus', refresh)
-    return () => {
-      window.removeEventListener('storage', refresh)
-      window.removeEventListener('focus', refresh)
+function Login({ notice, onLogin }: { notice: string; onLogin: (session: Session) => void }) {
+  const [employeeId, setEmployeeId] = useState('')
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(event: { preventDefault(): void }) {
+    event.preventDefault()
+    const id = employeeId.normalize('NFKC').trim().toUpperCase()
+    if (!/^[A-Z0-9]{3,12}$/.test(id)) { setError('รหัสพนักงานต้องเป็นตัวอักษรหรือตัวเลข 3–12 ตัว'); return }
+    if (password.length < 4) { setError('รหัสผ่านต้องมีอย่างน้อย 4 ตัว'); return }
+    setBusy(true)
+    setError('')
+    const { status, data } = await postApi('/api/login', { employeeId: id, password })
+    setBusy(false)
+    if (status === 200 && typeof data.token === 'string' && typeof data.name === 'string' && typeof data.exp === 'number') {
+      setPassword('')
+      onLogin({ token: data.token, employeeId: id, name: data.name, exp: data.exp })
+      return
     }
-  }, [loadingScan])
+    const code = typeof data.error === 'string' ? data.error : ''
+    setError(loginErrors[code] ?? (status === 429 ? loginErrors.locked : 'เข้าสู่ระบบไม่สำเร็จ กรุณาลองใหม่'))
+  }
 
-  if (loadingScan) return <LoadingScanner onBack={() => setLoadingScan(false)} />
-  const canOpenSync = syncConfigured && pending !== null && pending > 0
   return (
     <main className="scanex-home" lang="th">
       <header className="scanex-home__header">
         <img src={`${import.meta.env.BASE_URL}pwa-192x192.png`} alt="" width="56" height="56" />
         <div className="scanex-home__brand"><h1>SCANEX</h1><p>ระบบสแกนและตรวจสอบการส่งสินค้า</p></div>
-        <span className="scanex-home__badge">POC</span>
       </header>
-      <section className="scanex-home__actions" aria-labelledby="scanex-start">
-        <div className="scanex-home__intro"><h2 id="scanex-start">เริ่มงานสแกน</h2><p>เลือกขั้นตอนที่ต้องการทำงาน</p></div>
-        <button type="button" className="scanex-home__card scanex-home__card--primary" onClick={() => setLoadingScan(true)}>
-          <span className="scanex-home__icon"><Icon name="up" /></span>
-          <span className="scanex-home__label"><strong>สแกนขึ้นรถ</strong><small>Loading Scan</small></span>
-          <Icon name="arrow" />
-        </button>
-        <div className="scanex-home__card scanex-home__card--planned">
-          <span className="scanex-home__icon"><Icon name="down" /></span>
-          <span className="scanex-home__label"><strong>สแกนลงรถ</strong><small>Unloading Scan</small></span>
-          <span className="scanex-home__soon">เร็ว ๆ นี้</span>
+      <form className="scanex-login" onSubmit={submit} noValidate>
+        <h2>เข้าสู่ระบบ</h2>
+        {notice && <p className="scanex-login__notice" role="status">{notice}</p>}
+        <label htmlFor="scanex-emp">รหัสพนักงาน</label>
+        <input id="scanex-emp" value={employeeId} maxLength={12} autoComplete="username" autoCapitalize="characters"
+          onChange={(event: { currentTarget: HTMLInputElement }) => setEmployeeId(event.currentTarget.value)} />
+        <label htmlFor="scanex-pw">รหัสผ่าน</label>
+        <input id="scanex-pw" type="password" value={password} maxLength={64} autoComplete="current-password"
+          onChange={(event: { currentTarget: HTMLInputElement }) => setPassword(event.currentTarget.value)} />
+        <p className="scanex-login__error" role="alert">{error}</p>
+        <button type="submit" disabled={busy || !apiBase}>{busy ? 'กำลังเข้าสู่ระบบ…' : 'เข้าสู่ระบบ'}</button>
+        {!apiBase && <p className="scanex-login__error">ยังไม่ได้ตั้งค่า VITE_SCANEX_API_URL</p>}
+      </form>
+    </main>
+  )
+}
+
+function Home({ session, route, onScanRoute, onOpenLoad, onLogout, onExpired }: {
+  session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onLogout: () => void; onExpired: () => void
+}) {
+  const [points, setPoints] = useState<Points | null>(null)
+  const [pointsError, setPointsError] = useState('')
+  const [pending] = useState(pendingCount)
+
+  useEffect(() => {
+    let alive = true
+    void postApi('/api/me', {}, session.token).then(({ status, data }) => {
+      if (!alive) return
+      if (status === 401) { onExpired(); return }
+      if (status === 200 && typeof data.total === 'number' && typeof data.trips === 'number' && Array.isArray(data.recent)) {
+        const recent = data.recent.filter((r): r is Points['recent'][number] => Boolean(r) && typeof r.tripKey === 'string' && typeof r.points === 'number' && typeof r.awardedAt === 'string')
+        setPoints({ total: data.total, trips: data.trips, recent })
+      } else setPointsError(status === 0 ? 'โหลดแต้มไม่ได้ ตรวจอินเทอร์เน็ต' : 'โหลดแต้มไม่สำเร็จ')
+    })
+    return () => { alive = false }
+    // Load once per session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.token])
+
+  const locked = !route
+  return (
+    <main className="scanex-home" lang="th">
+      <header className="scanex-user">
+        <div>
+          <strong>{session.name || session.employeeId}</strong>
+          <small>รหัสพนักงาน {session.employeeId}</small>
         </div>
+        <button type="button" className="scanex-ghost" onClick={onLogout}>ออกจากระบบ</button>
+      </header>
+
+      <section className="scanex-points" aria-labelledby="scanex-points-title" aria-live="polite">
+        <h2 id="scanex-points-title">แต้มสะสมของฉัน</h2>
+        <p className="scanex-points__big">{points ? points.total.toLocaleString('th-TH') : pointsError ? '–' : '…'}</p>
+        <p className="scanex-points__rule">จบงาน 1 เที่ยว = 5 แต้ม</p>
+        {pointsError && <p className="scanex-login__error">{pointsError}</p>}
+        {points && <p className="scanex-points__sub">จบแล้ว {points.trips.toLocaleString('th-TH')} เที่ยว</p>}
+        {points && points.recent.length > 0 && <ul className="scanex-points__list">
+          {points.recent.map((r, i) => <li key={`${r.tripKey}-${i}`}><span>{r.awardedAt.slice(0, 10)} · {r.tripKey}</span><b>+{r.points}</b></li>)}
+        </ul>}
       </section>
-      <section className="scanex-home__card scanex-home__queue" aria-labelledby="scanex-queue">
-        <span className="scanex-home__icon"><Icon name="box" /></span>
-        <div className="scanex-home__label">
-          <h2 id="scanex-queue">รายการรอส่ง</h2>
-          <p aria-live="polite">{pending === null ? 'อ่านคิวไม่ได้' : <><strong>{pending.toLocaleString('th-TH')}</strong> รายการ</>}</p>
-          {!syncConfigured && <small>ยังไม่ได้ตั้งค่า Sync API</small>}
+
+      <section className="scanex-route" aria-labelledby="scanex-route-title">
+        <div>
+          <h2 id="scanex-route-title">Route</h2>
+          <p className={route ? 'scanex-route__value' : 'scanex-route__empty'}>{route || 'ยังไม่มี Route'}</p>
         </div>
-        <button type="button" className="scanex-home__sync" disabled={!canOpenSync} onClick={() => setLoadingScan(true)}>
-          <Icon name="sync" /> ไปหน้าซิงก์
+        <button type="button" onClick={onScanRoute}>{route ? 'เปลี่ยน Route' : 'สแกน Route'}</button>
+      </section>
+
+      {locked && <p className="scanex-route__hint" role="note">สแกน QR Route ก่อน จึงจะเข้าเมนูได้</p>}
+      <nav className="scanex-menu" aria-label="เมนู">
+        <button type="button" disabled={locked} onClick={onOpenLoad}>
+          <LoadIcon /><span>สแกนขึ้นอะไหล่</span>{pending > 0 && <small>รอส่ง {pending}</small>}
         </button>
-      </section>
-      <section className="scanex-home__card scanex-home__report" aria-labelledby="scanex-report">
-        <span className="scanex-home__icon"><Icon name="report" /></span>
-        <h2 className="scanex-home__label" id="scanex-report">ความคืบหน้าและรายงาน</h2>
-        <span className="scanex-home__soon">เร็ว ๆ นี้</span>
-      </section>
+        <button type="button" disabled><CheckIcon /><span>สแกนส่งอะไหล่</span><small className="scanex-soon">เร็ว ๆ นี้</small></button>
+        <button type="button" disabled><ListIcon /><span>รายการอะไหล่</span><small className="scanex-soon">เร็ว ๆ นี้</small></button>
+        <button type="button" disabled><ReportIcon /><span>รายงานความคืบหน้า</span><small className="scanex-soon">เร็ว ๆ นี้</small></button>
+      </nav>
       <footer className="scanex-home__footer">Scan Smart. Deliver Right.</footer>
     </main>
   )
+}
+
+function App() {
+  const [session, setSession] = useState(loadSession)
+  const [route, setRoute] = useState(() => (loadSession() ? loadRoute() : ''))
+  const [view, setView] = useState<View>('home')
+  const [notice, setNotice] = useState('')
+
+  function logout(message = '') {
+    clearSession()
+    clearRoute()
+    setSession(null)
+    setRoute('')
+    setView('home')
+    setNotice(message)
+  }
+
+  // Sign out automatically when the 12-hour session ends.
+  useEffect(() => {
+    if (!session) return
+    const timer = window.setInterval(() => {
+      if (session.exp * 1000 <= Date.now()) logout('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่')
+    }, 60000)
+    return () => window.clearInterval(timer)
+  }, [session])
+
+  if (!session) {
+    return <Login notice={notice} onLogin={next => {
+      saveSession(next)
+      clearRoute()
+      setRoute('')
+      setNotice('')
+      setView('home')
+      setSession(next)
+    }} />
+  }
+  const expired = () => logout('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่')
+  if (view === 'route') {
+    return <RouteScanner onCancel={() => setView('home')} onFound={next => { saveRoute(next); setRoute(next); setView('home') }} />
+  }
+  if (view === 'load' && route) {
+    return <LoadingScanner route={route} token={session.token} onBack={() => setView('home')} onSessionExpired={expired} />
+  }
+  return <Home session={session} route={route}
+    onScanRoute={() => { unlockSounds(); setView('route') }}
+    onOpenLoad={() => setView('load')}
+    onLogout={() => { if (window.confirm('ออกจากระบบ?')) logout() }}
+    onExpired={expired} />
 }
 
 export default App

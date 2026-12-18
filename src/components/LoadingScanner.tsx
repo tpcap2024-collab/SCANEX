@@ -311,6 +311,37 @@ async function readDealerField(worker: Worker, label: HTMLCanvasElement, active:
   return shifted.value || shifted.conflict ? { ...shifted, raw } : { ...first, raw }
 }
 
+const partBox = [0.025, 0.35, 0.43, 0.54] as const
+// Small preview of the straightened label with the OCR boxes drawn on it (for the check panel).
+function labelPreview(label: HTMLCanvasElement) {
+  const canvas = document.createElement('canvas')
+  canvas.width = 360
+  canvas.height = Math.round(360 * label.height / label.width)
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return ''
+  ctx.drawImage(label, 0, 0, canvas.width, canvas.height)
+  const box = (b: readonly [number, number, number, number], color: string) => {
+    ctx.strokeStyle = color
+    ctx.lineWidth = 2
+    ctx.strokeRect(b[0] * canvas.width, b[1] * canvas.height, (b[2] - b[0]) * canvas.width, (b[3] - b[1]) * canvas.height)
+  }
+  box(partBox, '#2563eb')
+  box(dealerBox, '#16a34a')
+  box(dealerBoxShifted, '#f59e0b')
+  return canvas.toDataURL('image/jpeg', 0.7)
+}
+function framePreview(frame: HTMLCanvasElement) {
+  const canvas = document.createElement('canvas')
+  canvas.width = 240
+  canvas.height = Math.round(240 * frame.height / frame.width)
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return ''
+  ctx.drawImage(frame, 0, 0, canvas.width, canvas.height)
+  return canvas.toDataURL('image/jpeg', 0.6)
+}
+type Check = { frames: number; found: number; reads: number; saved: number; ms: number; dealer: string; part: string; rawDealer: string; rawPart: string; label: string; frame: string; seeing: boolean }
+const emptyCheck: Check = { frames: 0, found: 0, reads: 0, saved: 0, ms: 0, dealer: '', part: '', rawDealer: '', rawPart: '', label: '', frame: '', seeing: false }
+
 function releaseWorker(worker: Worker | null) {
   if (worker) void worker.terminate().catch(() => undefined)
 }
@@ -377,6 +408,10 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   const [selected, setSelected] = useState<string[]>([])
   const [syncing, setSyncing] = useState(false)
   const [syncStatus, setSyncStatus] = useState('')
+  const [check, setCheck] = useState<Check>(emptyCheck)
+  const [showCheck, setShowCheck] = useState(true)
+  const [torchAvailable, setTorchAvailable] = useState(false)
+  const [torchOn, setTorchOn] = useState(false)
   const pending = rows.filter(row => !row.synced).length
   const syncedCount = rows.length - pending
 
@@ -394,6 +429,8 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     streamRef.current = null
     if (videoRef.current) videoRef.current.srcObject = null
     setScanning(false)
+    setTorchAvailable(false)
+    setTorchOn(false)
   }
 
   useEffect(() => {
@@ -441,9 +478,9 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   async function readLabel(worker: Worker, label: HTMLCanvasElement, active: () => boolean): Promise<Reading | null> {
     const dealer = await readDealerField(worker, label, active)
     if (!dealer || !active()) return null
-    const part = await readOcrField(worker, stickerRegion(label, [0.025, 0.35, 0.43, 0.54], 460), parsePart, active)
+    const part = await readOcrField(worker, stickerRegion(label, partBox, 460), parsePart, active)
     if (!part || !active()) return null
-    return { dealerCode: dealer.value, partNo: part.value, ocrText: '', conflict: dealer.conflict || part.conflict }
+    return { dealerCode: dealer.value, partNo: part.value, ocrText: `${dealer.raw}\n${part.raw}`, conflict: dealer.conflict || part.conflict }
   }
 
   // Continuous scan: find label -> OCR Dealer + Part No. -> ask if already scanned in this route -> save.
@@ -453,6 +490,8 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     let armed = true, emptyFrames = 0, lastKey = '', lastSeenAt = 0
     // A reading is saved only when two consecutive frames agree: a one-off OCR misread is not saved.
     let pendingKey = ''
+    const stat = { frames: 0, found: 0, reads: 0, saved: 0 }
+    setCheck(emptyCheck)
     setStatus('กำลังโหลดตัวอ่าน…')
     let worker: Worker
     try { worker = await getWorker() } catch {
@@ -464,8 +503,13 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       const video = videoRef.current, guide = guideRef.current
       if (!active() || !video || !guide || video.readyState < 2) continue
       let label: HTMLCanvasElement | null = null
-      try { label = findPhotoLabel(cropLabel(video, guide)) } catch { label = null }
+      let frame: HTMLCanvasElement | null = null
+      try { frame = cropLabel(video, guide); label = findPhotoLabel(frame) } catch { label = null }
+      stat.frames++
       if (!label) {
+        // Every ~2 s show what the camera sees inside the guide, to check focus / glare.
+        if (frame && stat.frames % 10 === 1) { const preview = framePreview(frame); setCheck(c => ({ ...c, ...stat, frame: preview, seeing: false })) }
+        else setCheck(c => ({ ...c, ...stat, seeing: false }))
         pendingKey = ''
         // Label must be out of view ~1 s before the next label is accepted.
         if (++emptyFrames >= 6) armed = true
@@ -473,11 +517,18 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         continue
       }
       emptyFrames = 0
-      if (!armed && Date.now() - lastSeenAt < 1500) continue
+      stat.found++
+      if (!armed && Date.now() - lastSeenAt < 1500) { setCheck(c => ({ ...c, ...stat, seeing: true })); continue }
       setStatus('กำลังอ่าน…')
+      const started = performance.now()
+      const preview = labelPreview(label)
       let reading: Reading | null
       try { reading = await readLabel(worker, label, active) } catch { reading = null }
       if (!active()) return
+      stat.reads++
+      const [rawDealer = '', rawPart = ''] = (reading?.ocrText ?? '').split('\n')
+      setCheck(c => ({ ...c, ...stat, seeing: true, ms: Math.round(performance.now() - started), label: preview,
+        dealer: reading?.dealerCode ?? '', part: reading?.partNo ?? '', rawDealer, rawPart }))
       if (!reading || reading.conflict || !reading.dealerCode || !reading.partNo) { pendingKey = ''; continue }
       const key = `${reading.dealerCode}|${reading.partNo}`
       if (key !== lastKey || armed) {
@@ -509,6 +560,8 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         scannedAt: new Date().toISOString(), synced: false, route: scanRoute }
       try { saveRows([...rowsRef.current, row]) } catch { setStatus('บันทึกในเครื่องไม่ได้'); continue }
       lastSeenAt = Date.now()
+      stat.saved++
+      setCheck(c => ({ ...c, ...stat }))
       setLast(row)
       setStatus('บันทึกแล้ว')
       signal('ok')
@@ -533,6 +586,13 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       const video = videoRef.current
       if (id !== loopId.current || !video) { stream.getTracks().forEach(track => track.stop()); return }
       streamRef.current = stream
+      const track = stream.getVideoTracks()[0]
+      const caps = (track?.getCapabilities?.() ?? {}) as MediaTrackCapabilities & { focusMode?: string[]; torch?: boolean }
+      // Keep refocusing as the phone moves between labels (not every phone supports this).
+      if (caps.focusMode?.includes('continuous')) {
+        void track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] } as unknown as MediaTrackConstraints).catch(() => undefined)
+      }
+      setTorchAvailable(Boolean(caps.torch))
       video.srcObject = stream
       setScanning(true)
       await video.play()
@@ -542,6 +602,16 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       stopCamera()
       setStatus(cameraError(error))
     }
+  }
+
+  async function toggleTorch() {
+    const track = streamRef.current?.getVideoTracks()[0]
+    if (!track) return
+    const next = !torchOn
+    try {
+      await track.applyConstraints({ advanced: [{ torch: next }] } as unknown as MediaTrackConstraints)
+      setTorchOn(next)
+    } catch { setTorchAvailable(false) }
   }
 
   function toggle(id: string) {
@@ -627,8 +697,31 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       </div>
       <p className="scanex-loading__status" role="status" aria-live="polite">{status}</p>
       {scanning
-        ? <button type="button" onClick={stopCamera}>หยุดสแกน</button>
+        ? <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" style={{ flex: 2 }} onClick={stopCamera}>หยุดสแกน</button>
+            {torchAvailable && <button type="button" style={{ flex: 1 }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
+          </div>
         : <button type="button" disabled={!routeOk} onClick={() => void openCamera()}>{routeOk ? 'เริ่มสแกน' : 'ใส่ Route ก่อน'}</button>}
+      {scanning && <section aria-label="ข้อมูลตรวจสอบ" style={{ margin: '10px 0', padding: 10, borderRadius: 10, background: '#0b1d33', fontSize: '.85rem' }}>
+        <button type="button" style={{ width: 'auto', minHeight: 32, padding: '2px 10px', fontSize: '.8rem' }} onClick={() => setShowCheck(v => !v)}>
+          {showCheck ? 'ซ่อนข้อมูลตรวจสอบ' : 'แสดงข้อมูลตรวจสอบ'}</button>
+        {showCheck && <>
+          <p style={{ margin: '8px 0' }}>
+            เฟรม {check.frames} · เจอฉลาก {check.found} ({check.frames ? Math.round(check.found * 100 / check.frames) : 0}%) · อ่าน {check.reads} ครั้ง · บันทึก {check.saved}
+            {check.ms > 0 && <> · อ่านล่าสุด {(check.ms / 1000).toFixed(1)} วิ</>}
+          </p>
+          {!check.seeing && check.frame && <>
+            <p style={{ margin: '0 0 4px', color: '#fbbf24' }}>ตอนนี้หาฉลากไม่เจอ ภาพในกรอบ:</p>
+            <img src={check.frame} alt="ภาพในกรอบเล็ง" style={{ display: 'block', width: '100%', maxWidth: 240, borderRadius: 6, marginBottom: 8 }} />
+          </>}
+          {check.label && <>
+            <p style={{ margin: '0 0 4px' }}>อ่านครั้งล่าสุด (ฉลากที่ดัดตรงแล้ว):</p>
+            <img src={check.label} alt="ฉลากที่ระบบดัดตรงแล้ว พร้อมกรอบที่ใช้อ่าน" style={{ display: 'block', width: '100%', maxWidth: 360, borderRadius: 6 }} />
+            <p style={{ margin: '6px 0 2px' }}><span style={{ color: '#4ade80' }}>■ Dealer</span> {check.dealer || '✗'} <span style={{ color: '#94a3b8' }}>อ่านได้: “{check.rawDealer}”</span></p>
+            <p style={{ margin: 0 }}><span style={{ color: '#60a5fa' }}>■ Part</span> {check.part || '✗'} <span style={{ color: '#94a3b8' }}>อ่านได้: “{check.rawPart}”</span></p>
+          </>}
+        </>}
+      </section>}
       {repeat && <div role="alertdialog" aria-labelledby="scanex-repeat" style={{ margin: '12px 0', padding: 14, borderRadius: 14, background: '#4a3312', border: '2px solid #e0a33a' }}>
         <p id="scanex-repeat" style={{ margin: '0 0 10px', fontWeight: 700 }}>
           พบอะไหล่ซ้ำ<br />{repeat.dealerCode} | {repeat.partNo}<br />

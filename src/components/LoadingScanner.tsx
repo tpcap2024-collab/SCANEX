@@ -50,14 +50,29 @@ function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
   return canvas
 }
 
-// Find a bright, horizontal label in a downsampled photo. No manual crop required.
-function findLabelBounds(data: Uint8ClampedArray, w: number, h: number): readonly [number, number, number, number] | null {
+type Point = readonly [number, number]
+type Quad = readonly [Point, Point, Point, Point] // TL, TR, BR, BL
+
+// Printed label is about 2.95 : 1. Used to restore proportions after perspective correction.
+const labelAspect = 2.95
+// Labels tilted more than this are refused (user straightens the phone) instead of risking a misread.
+const maxTiltDeg = 35
+
+function polygonArea(q: Quad) {
+  let a = 0
+  for (let i = 0; i < 4; i++) { const [x1, y1] = q[i], [x2, y2] = q[(i + 1) % 4]; a += x1 * y2 - x2 * y1 }
+  return Math.abs(a) / 2
+}
+const dist = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1])
+
+// Find the 4 corners of a bright label, even when tilted (about ±40°) or shot at an angle.
+function findLabelQuad(data: Uint8ClampedArray, w: number, h: number): Quad | null {
   const queue = new Int32Array(w * h)
-  // Fixed thresholds first (tested on photos), then thresholds from this frame's own brightness for shaded labels.
   const histogram = new Uint32Array(256)
   for (let p = 0; p < data.length; p += 4) histogram[Math.min(data[p], data[p + 1], data[p + 2])]++
   let seen = 0, p90 = 255
   for (let v = 0; v < 256; v++) { seen += histogram[v]; if (seen >= w * h * 0.9) { p90 = v; break } }
+  let best: { quad: Quad; area: number } | null = null
   const thresholds = [...new Set([165, 135, 195, p90 - 15, p90 - 30, p90 - 50].map(t => Math.round(t)).filter(t => t >= 60 && t <= 230))]
   for (const threshold of thresholds) {
     const mask = new Uint8Array(w * h)
@@ -66,51 +81,126 @@ function findLabelBounds(data: Uint8ClampedArray, w: number, h: number): readonl
       const r = data[p], g = data[p + 1], b = data[p + 2]
       if (Math.min(r, g, b) >= threshold && b >= r - 24) mask[i] = 1
     }
-    const candidates: { bounds: readonly [number, number, number, number]; area: number }[] = []
+    const candidates: { quad: Quad; area: number }[] = []
     for (let i = 0; i < mask.length; i++) {
       if (!mask[i]) continue
-      let head = 0, tail = 0, left = w, right = 0, top = h, bottom = 0
+      let head = 0, tail = 0
+      // Extremes along the diagonals give the corners for tilts up to about ±45°.
+      let tl = i, tr = i, br = i, bl = i, sMin = Infinity, sMax = -Infinity, dMin = Infinity, dMax = -Infinity
       mask[i] = 0
       queue[tail++] = i
       const visit = (n: number) => { if (mask[n]) { mask[n] = 0; queue[tail++] = n } }
       while (head < tail) {
-        const p = queue[head++], x = p % w, y = Math.floor(p / w)
-        left = Math.min(left, x); right = Math.max(right, x)
-        top = Math.min(top, y); bottom = Math.max(bottom, y)
+        const p = queue[head++], x = p % w, y = (p - x) / w
+        const s = x + y, d = x - y
+        if (s < sMin) { sMin = s; tl = p }
+        if (s > sMax) { sMax = s; br = p }
+        if (d > dMax) { dMax = d; tr = p }
+        if (d < dMin) { dMin = d; bl = p }
         if (x > 0) visit(p - 1)
         if (x + 1 < w) visit(p + 1)
         if (y > 0) visit(p - w)
         if (y + 1 < h) visit(p + w)
       }
-      const bw = right - left + 1, bh = bottom - top + 1, area = bw * bh
-      if (bw < Math.max(32, w * 0.18) || bh < 12 || bw / bh < 2.3 || bw / bh > 3.9 || tail < area * 0.38) continue
-      candidates.push({ bounds: [left / w, top / h, (right + 1) / w, (bottom + 1) / h], area })
+      if (tail < 300) continue
+      const pt = (p: number): Point => [p % w, Math.floor(p / w)]
+      const raw: Quad = [pt(tl), pt(tr), pt(br), pt(bl)]
+      // Grow each corner half a pixel outward so the quad covers the full label edge.
+      const cx = (raw[0][0] + raw[1][0] + raw[2][0] + raw[3][0]) / 4, cy = (raw[0][1] + raw[1][1] + raw[2][1] + raw[3][1]) / 4
+      const quad = raw.map(([x, y]) => {
+        const l = Math.hypot(x - cx, y - cy) || 1
+        return [x + 0.5 + (x - cx) / l, y + 0.5 + (y - cy) / l] as Point
+      }) as unknown as Quad
+      const top = dist(quad[0], quad[1]), bottom = dist(quad[3], quad[2])
+      const left = dist(quad[0], quad[3]), right = dist(quad[1], quad[2])
+      const width = (top + bottom) / 2, height = (left + right) / 2
+      const area = polygonArea(quad)
+      if (width < Math.max(32, w * 0.18) || height < 10) continue
+      if (width / height < 1.8 || width / height > 5.2) continue
+      // Opposite edges must be roughly similar (strong angle is OK, garbage shapes are not).
+      if (Math.min(top, bottom) / Math.max(top, bottom) < 0.5 || Math.min(left, right) / Math.max(left, right) < 0.45) continue
+      if (tail < area * 0.45 || tail > area * 1.15) continue
+      // Beyond ~35° the corner estimate gets unreliable and OCR can return a wrong but valid-looking code.
+      const tilt = (a: Point, b: Point) => Math.abs(Math.atan2(b[1] - a[1], b[0] - a[0])) * 180 / Math.PI
+      if (tilt(quad[0], quad[1]) > maxTiltDeg || tilt(quad[3], quad[2]) > maxTiltDeg) continue
+      candidates.push({ quad, area })
     }
     candidates.sort((a, b) => b.area - a.area)
+    // Two similar labels in view: ambiguous, skip this frame rather than guess which one.
     if (candidates[1] && candidates[1].area >= candidates[0].area * 0.55) return null
-    if (candidates[0]) return candidates[0].bounds
+    if (candidates[0] && (!best || candidates[0].area > best.area)) best = candidates[0]
   }
-  return null
+  // Keep the largest valid label over all brightness levels: a shaded side can drop out at a high level.
+  return best ? best.quad : null
 }
 
+// Homography mapping the unit square (0..1) to the quad.
+function squareToQuad(q: Quad) {
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = q
+  const dx1 = x1 - x2, dx2 = x3 - x2, dx3 = x0 - x1 + x2 - x3
+  const dy1 = y1 - y2, dy2 = y3 - y2, dy3 = y0 - y1 + y2 - y3
+  const den = dx1 * dy2 - dx2 * dy1
+  const g = den ? (dx3 * dy2 - dx2 * dy3) / den : 0
+  const hh = den ? (dx1 * dy3 - dx3 * dy1) / den : 0
+  return {
+    a: x1 - x0 + g * x1, b: x3 - x0 + hh * x3, c: x0,
+    d: y1 - y0 + g * y1, e: y3 - y0 + hh * y3, f: y0,
+    g, h: hh,
+  }
+}
+
+// Straighten the quad from src into an upright W x H image (bilinear sampling).
+function warpQuad(src: Uint8ClampedArray, sw: number, sh: number, quad: Quad, W: number, H: number) {
+  const m = squareToQuad(quad)
+  const out = new Uint8ClampedArray(W * H * 4)
+  for (let j = 0; j < H; j++) {
+    const v = (j + 0.5) / H
+    for (let i = 0; i < W; i++) {
+      const u = (i + 0.5) / W
+      const z = m.g * u + m.h * v + 1
+      let x = (m.a * u + m.b * v + m.c) / z - 0.5
+      let y = (m.d * u + m.e * v + m.f) / z - 0.5
+      x = Math.max(0, Math.min(sw - 1.001, x)); y = Math.max(0, Math.min(sh - 1.001, y))
+      const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0
+      const p00 = (y0 * sw + x0) * 4, p10 = p00 + 4, p01 = p00 + sw * 4, p11 = p01 + 4
+      const o = (j * W + i) * 4
+      for (let c = 0; c < 3; c++) {
+        out[o + c] = (src[p00 + c] * (1 - fx) + src[p10 + c] * fx) * (1 - fy) + (src[p01 + c] * (1 - fx) + src[p11 + c] * fx) * fy
+      }
+      out[o + 3] = 255
+    }
+  }
+  return out
+}
+
+// Output size: keep the label's own resolution (no upscale beyond 960 px), restore 2.95 : 1.
+function warpSize(quad: Quad, scale: number) {
+  const width = Math.max(dist(quad[0], quad[1]), dist(quad[3], quad[2])) / scale
+  const W = Math.round(Math.max(420, Math.min(960, width)))
+  return [W, Math.round(W / labelAspect)] as const
+}
+
+// Find the label in the guide crop and return it straightened (tilt and angle corrected).
 function findPhotoLabel(image: HTMLCanvasElement) {
   const scale = Math.min(1, 420 / Math.max(image.width, image.height))
   const small = document.createElement('canvas')
   small.width = Math.max(1, Math.round(image.width * scale))
   small.height = Math.max(1, Math.round(image.height * scale))
   const ctx = small.getContext('2d')
-  if (!ctx) return null
+  const source = image.getContext('2d')
+  if (!ctx || !source) return null
   ctx.drawImage(image, 0, 0, small.width, small.height)
-  const bounds = findLabelBounds(ctx.getImageData(0, 0, small.width, small.height).data, small.width, small.height)
-  if (!bounds) return null
-  const [l, t, r, b] = bounds
+  const quad = findLabelQuad(ctx.getImageData(0, 0, small.width, small.height).data, small.width, small.height)
+  if (!quad) return null
+  const fullQuad = quad.map(([x, y]) => [x / scale, y / scale] as Point) as unknown as Quad
+  const [W, H] = warpSize(quad, scale)
+  const pixels = warpQuad(source.getImageData(0, 0, image.width, image.height).data, image.width, image.height, fullQuad, W, H)
   const label = document.createElement('canvas')
-  const x = Math.round(l * image.width), y = Math.round(t * image.height)
-  label.width = Math.max(1, Math.round(r * image.width) - x)
-  label.height = Math.max(1, Math.round(b * image.height) - y)
+  label.width = W
+  label.height = H
   const target = label.getContext('2d')
   if (!target) return null
-  target.drawImage(image, x, y, label.width, label.height, 0, 0, label.width, label.height)
+  target.putImageData(new ImageData(pixels, W, H), 0, 0)
   return label
 }
 
@@ -361,6 +451,8 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     const active = () => id === loopId.current
     const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms))
     let armed = true, emptyFrames = 0, lastKey = '', lastSeenAt = 0
+    // A reading is saved only when two consecutive frames agree: a one-off OCR misread is not saved.
+    let pendingKey = ''
     setStatus('กำลังโหลดตัวอ่าน…')
     let worker: Worker
     try { worker = await getWorker() } catch {
@@ -374,6 +466,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       let label: HTMLCanvasElement | null = null
       try { label = findPhotoLabel(cropLabel(video, guide)) } catch { label = null }
       if (!label) {
+        pendingKey = ''
         // Label must be out of view ~1 s before the next label is accepted.
         if (++emptyFrames >= 6) armed = true
         setStatus(armed ? 'เล็งฉลากให้อยู่ในกรอบ' : 'เลื่อนไปฉลากถัดไป')
@@ -385,8 +478,16 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       let reading: Reading | null
       try { reading = await readLabel(worker, label, active) } catch { reading = null }
       if (!active()) return
-      if (!reading || reading.conflict || !reading.dealerCode || !reading.partNo) continue
+      if (!reading || reading.conflict || !reading.dealerCode || !reading.partNo) { pendingKey = ''; continue }
       const key = `${reading.dealerCode}|${reading.partNo}`
+      if (key !== lastKey || armed) {
+        if (pendingKey !== key) {
+          pendingKey = key
+          setStatus('กำลังยืนยัน…')
+          continue
+        }
+        pendingKey = ''
+      }
       // Same label still in view: never count or ask again.
       if (key === lastKey && (!armed || Date.now() - lastSeenAt < sameLabelHoldMs)) { lastSeenAt = Date.now(); continue }
       const scanRoute = routeRef.current
@@ -521,7 +622,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       </label>
       <div className="scanex-loading__stage" hidden={!scanning}>
         <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
-        <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '3 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
+        <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
         <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ซ้ำ?' : '✓'}</div>
       </div>
       <p className="scanex-loading__status" role="status" aria-live="polite">{status}</p>

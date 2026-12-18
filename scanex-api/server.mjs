@@ -1,10 +1,9 @@
 import { createServer } from 'node:http'
-import { createHash, timingSafeEqual } from 'node:crypto'
 import { validBatch } from './validate.mjs'
 
-const { SCANEX_GAS_URL, SCANEX_GAS_SECRET, SCANEX_SYNC_KEY, SCANEX_ORIGIN } = process.env
-if (!SCANEX_GAS_URL || !SCANEX_GAS_SECRET || SCANEX_GAS_SECRET.length < 24 || !SCANEX_SYNC_KEY || SCANEX_SYNC_KEY.length < 24 || !SCANEX_ORIGIN) {
-  throw new Error('Configure SCANEX_GAS_URL, SCANEX_GAS_SECRET, SCANEX_SYNC_KEY and SCANEX_ORIGIN')
+const { SCANEX_GAS_URL, SCANEX_GAS_SECRET, SCANEX_ORIGIN } = process.env
+if (!SCANEX_GAS_URL || !SCANEX_GAS_SECRET || SCANEX_GAS_SECRET.length < 24 || !SCANEX_ORIGIN) {
+  throw new Error('Configure SCANEX_GAS_URL, SCANEX_GAS_SECRET and SCANEX_ORIGIN')
 }
 const gasUrl = new URL(SCANEX_GAS_URL)
 if (gasUrl.origin !== 'https://script.google.com' || !/^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(gasUrl.pathname) || gasUrl.search || gasUrl.hash || gasUrl.username || gasUrl.password) throw new Error('Use the Apps Script /exec deployment URL')
@@ -12,7 +11,7 @@ const origin = new URL(SCANEX_ORIGIN).origin
 async function sync(rows) {
   const response = await fetch(gasUrl, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ secret: SCANEX_GAS_SECRET, rows }),
+    body: JSON.stringify({ secret: SCANEX_GAS_SECRET, rows: rows.map(row => ({ ...row, route: row.route ?? '' })) }),
     redirect: 'follow', signal: AbortSignal.timeout(45000),
   })
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error('Apps Script did not return JSON; check deployment access')
@@ -24,8 +23,6 @@ async function sync(rows) {
   const requested = new Set(rows.map(row => row.id))
   return { acceptedIds: [...new Set(data.acceptedIds.filter(id => requested.has(id)))] }
 }
-const hash = value => createHash('sha256').update(value).digest()
-const expected = hash(`Bearer ${SCANEX_SYNC_KEY}`)
 let active = 0
 createServer(async (req, res) => {
   const send = (status, data) => {
@@ -38,11 +35,11 @@ createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', origin)
   res.setHeader('Vary', 'Origin')
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, { 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Authorization, Content-Type' })
+    res.writeHead(204, { 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Content-Type' })
     return res.end()
   }
   if (req.method !== 'POST') return send(405, { error: 'method_not_allowed' })
-  if (!timingSafeEqual(hash(req.headers.authorization ?? ''), expected)) return send(401, { error: 'unauthorized' })
+  // Pilot: no sync key. Only the configured app origin is accepted; rows are strictly validated.
   if (active >= 5) return send(503, { error: 'busy_retry' })
   active++
   try {

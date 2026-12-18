@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
+import type { BrowserMultiFormatOneDReader } from '@zxing/browser'
 import './LoadingScanner.css'
 
 type Reading = { dealerCode: string; partNo: string; ocrText: string; conflict?: boolean }
-type TestRow = { id: string; dealerCode: string; partNo: string; scannedAt: string; synced: boolean; route?: string }
+// Sticker No. comes from the barcode at the bottom-left of the label, e.g. 1ELWY10010001.
+const stickerPattern = /^[A-Z0-9]{6,24}$/
+type TestRow = { id: string; dealerCode: string; partNo: string; scannedAt: string; synced: boolean; route?: string; stickerNo?: string }
 const routeKey = 'scanex.loading.route.v1'
 // Route names such as C31, CN2 or C01(1). Older queued rows may have no route.
 const routePattern = /^[A-Z0-9][A-Z0-9()_-]{0,19}$/
@@ -18,7 +21,7 @@ const apiBase = ((import.meta as ImportMeta & { env?: { VITE_SCANEX_API_URL?: st
 function loadRows(): TestRow[] {
   try {
     const data: unknown = JSON.parse(localStorage.getItem(queueKey) ?? '[]')
-    return Array.isArray(data) ? data.filter(row => row && ['id', 'dealerCode', 'partNo', 'scannedAt'].every(key => typeof row[key] === 'string') && typeof row.synced === 'boolean' && (row.route === undefined || typeof row.route === 'string')) : []
+    return Array.isArray(data) ? data.filter(row => row && ['id', 'dealerCode', 'partNo', 'scannedAt'].every(key => typeof row[key] === 'string') && typeof row.synced === 'boolean' && (row.route === undefined || typeof row.route === 'string') && (row.stickerNo === undefined || typeof row.stickerNo === 'string')) : []
   } catch { return [] }
 }
 
@@ -221,6 +224,22 @@ async function readDealerField(worker: Worker, label: HTMLCanvasElement, active:
   return shifted.value || shifted.conflict ? { ...shifted, raw } : { ...first, raw }
 }
 
+// Barcode bands on the detected label: tight first, then wider in case the crop clips the bars.
+const barcodeBands = [
+  [0.0, 0.62, 0.62, 1.0],
+  [0.0, 0.55, 0.72, 1.0],
+  [0.0, 0.45, 1.0, 1.0],
+] as const
+function readSticker(reader: BrowserMultiFormatOneDReader, label: HTMLCanvasElement) {
+  for (const band of barcodeBands) {
+    try {
+      const text = reader.decodeFromCanvas(stickerRegion(label, band, 900)).getText().normalize('NFKC').toUpperCase().trim()
+      if (stickerPattern.test(text)) return text
+    } catch { /* No barcode in this band. */ }
+  }
+  return ''
+}
+
 function releaseWorker(worker: Worker | null) {
   if (worker) void worker.terminate().catch(() => undefined)
 }
@@ -268,6 +287,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   const guideRef = useRef<HTMLDivElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const workerRef = useRef<Worker | null>(null)
+  const barcodeRef = useRef<BrowserMultiFormatOneDReader | null>(null)
   const beepRef = useRef<HTMLAudioElement | null>(null)
   const loopId = useRef(0)
   const syncBusy = useRef(false)
@@ -344,45 +364,56 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     return { dealerCode: dealer.value, partNo: part.value, ocrText: '', conflict: dealer.conflict || part.conflict }
   }
 
-  // Continuous scan: find a label each frame, OCR it, save once, then wait for the next label.
+  // Continuous scan: find label -> read barcode (fast) -> skip known stickers -> OCR Part No. + Dealer Code -> save.
   async function runLoop(id: number) {
     const active = () => id === loopId.current
     const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms))
-    let armed = true, emptyFrames = 0, lastKey = '', lastOcrAt = 0
+    let lastSticker = '', lastDupAt = 0
     setStatus('กำลังโหลดตัวอ่าน…')
-    let worker: Worker
-    try { worker = await getWorker() } catch {
+    let worker: Worker, reader: BrowserMultiFormatOneDReader
+    try {
+      worker = await getWorker()
+      if (!barcodeRef.current) {
+        const { BrowserMultiFormatOneDReader } = await import('@zxing/browser')
+        barcodeRef.current = new BrowserMultiFormatOneDReader()
+      }
+      reader = barcodeRef.current
+    } catch {
       if (active()) { setStatus('โหลดตัวอ่านไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วเปิดกล้องใหม่'); stopCamera() }
       return
     }
     while (active()) {
-      await sleep(180)
+      await sleep(150)
       const video = videoRef.current, guide = guideRef.current
       if (!active() || !video || !guide || video.readyState < 2) continue
       let label: HTMLCanvasElement | null = null
       try { label = findPhotoLabel(cropLabel(video, guide)) } catch { label = null }
-      if (!label) {
-        if (++emptyFrames >= 3) armed = true
-        setStatus(armed ? 'เล็งฉลากให้อยู่ในกรอบ' : 'เลื่อนไปฉลากถัดไป')
+      if (!label) { setStatus('เล็งฉลากให้อยู่ในกรอบ'); continue }
+      const stickerNo = readSticker(reader, label)
+      if (!stickerNo) { setStatus('พบฉลาก กำลังอ่านบาร์โค้ด…'); continue }
+      // Same sticker as one already in the list: never count again.
+      if (rowsRef.current.some(row => row.stickerNo === stickerNo)) {
+        if (stickerNo !== lastSticker || Date.now() - lastDupAt > 3000) {
+          lastSticker = stickerNo
+          lastDupAt = Date.now()
+          setStatus(`สแกนซ้ำ ${stickerNo} ไม่นับเพิ่ม`)
+          signal('dup')
+        }
         continue
       }
-      emptyFrames = 0
-      // Same label still in view: only re-read occasionally to catch a different label.
-      if (!armed && Date.now() - lastOcrAt < 1500) continue
-      setStatus('กำลังอ่าน…')
-      lastOcrAt = Date.now()
+      setStatus('กำลังอ่าน Part No. / Dealer Code…')
       let reading: Reading | null
       try { reading = await readLabel(worker, label, active) } catch { reading = null }
       if (!active()) return
       if (!reading || reading.conflict || !reading.dealerCode || !reading.partNo) continue
-      const key = `${reading.partNo}|${reading.dealerCode}`
-      if (!armed && key === lastKey) continue
+      if (rowsRef.current.some(row => row.stickerNo === stickerNo)) continue
       const row: TestRow = { id: crypto.randomUUID(), dealerCode: reading.dealerCode, partNo: reading.partNo,
-        scannedAt: new Date().toISOString(), synced: false, route: routeRef.current }
+        scannedAt: new Date().toISOString(), synced: false, route: routeRef.current, stickerNo }
       try { saveRows([...rowsRef.current, row]) } catch { setStatus('บันทึกในเครื่องไม่ได้'); continue }
-      armed = false
-      lastKey = key
+      lastSticker = stickerNo
+      lastDupAt = Date.now()
       setLast(row)
+      setStatus(`บันทึกแล้ว ${stickerNo}`)
       signal('ok')
     }
   }
@@ -450,7 +481,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       try {
         response = await fetch(`${apiBase}/api/loading-ocr-sync`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ rows: batch.map(({ id, partNo, dealerCode, scannedAt, route }) => ({ id, partNo, dealerCode, scannedAt, route: route ?? '' })) }),
+          body: JSON.stringify({ rows: batch.map(({ id, partNo, dealerCode, scannedAt, route, stickerNo }) => ({ id, partNo, dealerCode, scannedAt, route: route ?? '', stickerNo: stickerNo ?? '' })) }),
           signal: AbortSignal.timeout(90000),
         })
       } catch {
@@ -478,7 +509,9 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
 
   const flashStyle = flash === 'ok'
     ? { background: 'rgba(22,163,74,.55)', color: '#fff' }
-    : { background: 'rgba(0,0,0,0)', color: 'transparent' }
+    : flash === 'dup'
+      ? { background: 'rgba(234,138,22,.55)', color: '#fff' }
+      : { background: 'rgba(0,0,0,0)', color: 'transparent' }
 
   return (
     <main className="scanex-loading" lang="th">
@@ -492,14 +525,14 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       </label>
       <div className="scanex-loading__stage" hidden={!scanning}>
         <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
-        <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '3 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : undefined }} aria-hidden="true" />
-        <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>✓</div>
+        <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '3 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
+        <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ซ้ำ' : '✓'}</div>
       </div>
       <p className="scanex-loading__status" role="status" aria-live="polite">{status}</p>
       {scanning
         ? <button type="button" onClick={stopCamera}>หยุดสแกน</button>
         : <button type="button" disabled={!routeOk} onClick={() => void openCamera()}>{routeOk ? 'เริ่มสแกน' : 'ใส่ Route ก่อน'}</button>}
-      {last && <p style={{ fontWeight: 700, fontSize: '1.1rem', margin: '12px 0' }}>ล่าสุด: {last.route} | {last.partNo} | {last.dealerCode}</p>}
+      {last && <p style={{ fontWeight: 700, fontSize: '1.1rem', margin: '12px 0' }}>ล่าสุด: {last.route} | {last.partNo} | {last.dealerCode}<br /><small>Sticker {last.stickerNo}</small></p>}
 
       <section aria-label="รายการที่สแกน" style={{ marginTop: 16 }}>
         <h2>รายการ ({rows.length}) · รอส่ง {pending}</h2>
@@ -519,7 +552,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
           {[...rows].reverse().map(row => <li key={row.id}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 4px', borderBottom: '1px solid #24405e', overflowWrap: 'anywhere' }}>
               <input type="checkbox" checked={selected.includes(row.id)} onChange={() => toggle(row.id)} style={{ width: 22, height: 22, flex: 'none' }} />
-              <span style={{ flex: 1 }}>{row.route || '-'} | {row.partNo} | {row.dealerCode}</span>
+              <span style={{ flex: 1 }}>{row.route || '-'} | {row.partNo} | {row.dealerCode}{row.stickerNo && <><br /><small style={{ color: '#9fb3cc' }}>{row.stickerNo}</small></>}</span>
               <span style={{ fontSize: '.8rem', color: row.synced ? '#6ee7a8' : '#f3c46b' }}>{row.synced ? 'ส่งแล้ว' : 'รอส่ง'}</span>
             </label>
           </li>)}

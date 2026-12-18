@@ -1,33 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
 import './LoadingScanner.css'
+import { apiBase, queueKey } from '../session'
+import { playSound, unlockSounds, type Sound } from '../sound'
 
 type Reading = { dealerCode: string; partNo: string; ocrText: string; conflict?: boolean }
 type TestRow = { id: string; dealerCode: string; partNo: string; scannedAt: string; synced: boolean; route?: string; stickerNo?: string }
-const routeKey = 'scanex.loading.route.v1'
-// Route names such as C31, CN2 or C01(1). Older queued rows may have no route.
-const routePattern = /^[A-Z0-9][A-Z0-9()_-]{0,19}$/
-function cleanRoute(value: string) {
-  return value.normalize('NFKC').toUpperCase().replace(/\s+/g, '')
-}
-function loadRoute() {
-  try { const saved = cleanRoute(localStorage.getItem(routeKey) ?? ''); return routePattern.test(saved) ? saved : '' } catch { return '' }
-}
-// Route QR: "SCANEX-ROUTE:C31" (recommended) or a plain route such as "C31", "CN2", "C01(1)".
-// Plain values must look like a route so a QR from another label is not taken as a route.
-const routeQrPrefix = 'SCANEX-ROUTE:'
-const plainRoutePattern = /^C[A-Z0-9]{1,3}(\([0-9]{1,2}\))?$/
-function parseRouteQr(text: string) {
-  const raw = text.normalize('NFKC').trim().toUpperCase()
-  const prefixed = raw.startsWith(routeQrPrefix)
-  const value = cleanRoute(prefixed ? raw.slice(routeQrPrefix.length) : raw)
-  if (!routePattern.test(value)) return ''
-  return prefixed || plainRoutePattern.test(value) ? value : ''
-}
-type QrDetector = { detect(source: CanvasImageSource): Promise<{ rawValue: string }[]> }
-type QrDetectorClass = { new (options: { formats: string[] }): QrDetector; getSupportedFormats?: () => Promise<string[]> }
-const queueKey = 'scanex.loading.ocr-test.v1'
-const apiBase = ((import.meta as ImportMeta & { env?: { VITE_SCANEX_API_URL?: string } }).env?.VITE_SCANEX_API_URL ?? '').trim().replace(/\/+$/, '')
 function loadRows(): TestRow[] {
   try {
     const data: unknown = JSON.parse(localStorage.getItem(queueKey) ?? '[]')
@@ -604,65 +582,31 @@ function cameraError(error: unknown) {
   return 'เปิดกล้องไม่สำเร็จ กรุณาลองอีกครั้ง'
 }
 
-// Short tones as WAV data URIs: played through <audio>, which Android unlocks on the first tap.
-// [frequency Hz, start s, length s, square wave]
-type Tone = readonly [number, number, number, boolean]
-function makeToneUri(tones: readonly Tone[]) {
-  const rate = 22050
-  const total = Math.max(...tones.map(([, start, len]) => start + len))
-  const length = Math.round(rate * total)
-  const bytes = new Uint8Array(44 + length).fill(128, 44)
-  const view = new DataView(bytes.buffer)
-  const text = (offset: number, value: string) => { for (let i = 0; i < value.length; i++) bytes[offset + i] = value.charCodeAt(i) }
-  text(0, 'RIFF'); view.setUint32(4, 36 + length, true); text(8, 'WAVEfmt ')
-  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true)
-  view.setUint32(24, rate, true); view.setUint32(28, rate, true); view.setUint16(32, 1, true); view.setUint16(34, 8, true)
-  text(36, 'data'); view.setUint32(40, length, true)
-  for (const [freq, start, len, square] of tones) {
-    const from = Math.round(start * rate), count = Math.round(len * rate)
-    for (let i = 0; i < count && from + i < length; i++) {
-      const fade = Math.min(1, i / 200, (count - i) / 400)
-      const wave = Math.sin(2 * Math.PI * freq * i / rate)
-      bytes[44 + from + i] = 128 + Math.round((square ? 70 * Math.sign(wave) : 110 * wave) * fade)
-    }
-  }
-  let binary = ''
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
-  return `data:audio/wav;base64,${btoa(binary)}`
-}
-// ติ๊ด = saved · ติ๊ด ติ๊ด = check the screen (duplicate) · ปู๊ด = refused (not a route QR)
-const tones = {
-  ok: [[1500, 0, 0.14, false]],
-  dup: [[1500, 0, 0.11, false], [1500, 0.22, 0.11, false]],
-  err: [[300, 0, 0.55, true]],
-} as const satisfies Record<string, readonly Tone[]>
-type Sound = keyof typeof tones
-
 const syncErrors: Record<string, string> = {
   origin_not_allowed: 'API ไม่อนุญาต URL ของแอปนี้ (ตรวจ SCANEX_ORIGIN)',
   invalid_rows: 'ข้อมูลบางรายการไม่ถูกต้อง',
   not_configured: 'Apps Script ยังตั้งค่าไม่ครบ',
   unauthorized: 'SCANEX_GAS_SECRET ใน Render กับ Apps Script ไม่ตรงกัน',
   busy_retry: 'ระบบไม่ว่าง ลองใหม่อีกครั้ง',
+  user_inactive: 'บัญชีถูกปิดใช้งาน',
 }
 
 type Flash = '' | Sound
 // Same Dealer + Part No. read again within this time is the same label still in view.
 const sameLabelHoldMs = 4000
 
-export default function LoadingScanner({ onBack }: { onBack: () => void }) {
+export default function LoadingScanner({ route, token, onBack, onSessionExpired }: { route: string; token: string; onBack: () => void; onSessionExpired: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const guideRef = useRef<HTMLDivElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const workerRef = useRef<Worker | null>(null)
-  const soundsRef = useRef<Record<Sound, HTMLAudioElement> | null>(null)
   const loopId = useRef(0)
   const syncBusy = useRef(false)
   const [rows, setRows] = useState<TestRow[]>(loadRows)
   const rowsRef = useRef(rows)
-  const [route, setRoute] = useState(loadRoute)
+  // Route is chosen on the menu (QR) and fixed for this page.
   const routeRef = useRef(route)
-  const routeOk = routePattern.test(route)
+  routeRef.current = route
   const [scanning, setScanning] = useState(false)
   const [status, setStatus] = useState('')
   const [flash, setFlash] = useState<Flash>('')
@@ -672,7 +616,6 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   const [selected, setSelected] = useState<string[]>([])
   const [syncing, setSyncing] = useState(false)
   const [syncStatus, setSyncStatus] = useState('')
-  const [mode, setMode] = useState<'label' | 'route'>('label')
   const [torchAvailable, setTorchAvailable] = useState(false)
   const [torchOn, setTorchOn] = useState(false)
   const pending = rows.filter(row => !row.synced).length
@@ -713,29 +656,10 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     setRows(next)
   }
 
-  function changeRoute(value: string) {
-    const next = cleanRoute(value).slice(0, 20)
-    setRoute(next)
-    routeRef.current = next
-    try { if (routePattern.test(next)) localStorage.setItem(routeKey, next) } catch { /* optional */ }
-  }
-
-  function unlockSounds() {
-    if (!soundsRef.current) {
-      soundsRef.current = { ok: new Audio(makeToneUri(tones.ok)), dup: new Audio(makeToneUri(tones.dup)), err: new Audio(makeToneUri(tones.err)) }
-    }
-    for (const audio of Object.values(soundsRef.current)) {
-      audio.volume = 0
-      void audio.play().then(() => { audio.pause(); audio.currentTime = 0; audio.volume = 1 }).catch(() => { audio.volume = 1 })
-    }
-  }
-
   function signal(kind: Sound) {
     setFlash(kind)
     window.setTimeout(() => setFlash(''), 700)
-    try { navigator.vibrate?.(kind === 'ok' ? 120 : kind === 'dup' ? [80, 80, 80] : 400) } catch { /* optional */ }
-    const audio = soundsRef.current?.[kind]
-    if (audio) { audio.currentTime = 0; void audio.play().catch(() => undefined) }
+    playSound(kind)
   }
 
   async function getWorker() {
@@ -893,71 +817,12 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     }
   }
 
-  // Route QR: Android Chrome's built-in reader when available, otherwise ZXing.
-  async function runRouteLoop(id: number) {
-    const active = () => id === loopId.current
-    const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms))
-    let detector: QrDetector | null = null
-    let zxing: { decodeFromCanvas(canvas: HTMLCanvasElement): { getText(): string } } | null = null
-    const Native = (window as unknown as { BarcodeDetector?: QrDetectorClass }).BarcodeDetector
-    try {
-      if (Native && (!Native.getSupportedFormats || (await Native.getSupportedFormats()).includes('qr_code'))) detector = new Native({ formats: ['qr_code'] })
-    } catch { detector = null }
-    if (!detector) {
-      try {
-        const { BrowserQRCodeReader } = await import('@zxing/browser')
-        zxing = new BrowserQRCodeReader()
-      } catch {
-        if (active()) { setStatus('โหลดตัวอ่าน QR ไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วลองใหม่'); stopCamera() }
-        return
-      }
-    }
-    if (!active()) return
-    setStatus('เล็ง QR Route ให้อยู่ในกล้อง')
-    let lastBad = '', lastBadAt = 0
-    const canvas = document.createElement('canvas')
-    while (active()) {
-      await sleep(150)
-      const video = videoRef.current
-      if (!active() || !video || video.readyState < 2) continue
-      let texts: string[] = []
-      try {
-        if (detector) texts = (await detector.detect(video)).map(code => code.rawValue)
-        else if (zxing) {
-          const scale = Math.min(1, 960 / video.videoWidth)
-          canvas.width = Math.round(video.videoWidth * scale)
-          canvas.height = Math.round(video.videoHeight * scale)
-          canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
-          try { texts = [zxing.decodeFromCanvas(canvas).getText()] } catch { texts = [] }
-        }
-      } catch { texts = [] }
-      if (!active()) return
-      if (!texts.length) continue
-      const found = texts.map(parseRouteQr).find(Boolean)
-      if (found) {
-        changeRoute(found)
-        signal('ok')
-        stopCamera()
-        setStatus(`Route ${found}`)
-        return
-      }
-      // Another QR (e.g. Shipping MU Label): refuse, warn once every few seconds.
-      if (texts[0] !== lastBad || Date.now() - lastBadAt > 2500) {
-        lastBad = texts[0]
-        lastBadAt = Date.now()
-        setStatus('QR นี้ไม่ใช่ Route')
-        signal('err')
-      }
-    }
-  }
-
-  async function startCamera(kind: 'label' | 'route') {
-    if (streamRef.current || (kind === 'label' && !routeOk)) return
+  async function startCamera() {
+    if (streamRef.current || !route) return
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) { setStatus('ต้องเปิดผ่าน HTTPS'); return }
     // Unlock sounds during this tap.
     unlockSounds()
     const id = ++loopId.current
-    setMode(kind)
     setStatus('กำลังเปิดกล้อง…')
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -977,7 +842,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       video.srcObject = stream
       setScanning(true)
       await video.play()
-      void (kind === 'label' ? runLoop(id) : runRouteLoop(id))
+      void runLoop(id)
     } catch (error) {
       if (id !== loopId.current) return
       stopCamera()
@@ -1028,7 +893,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       let response: Response
       try {
         response = await fetch(`${apiBase}/api/loading-ocr-sync`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify({ rows: batch.map(({ id, partNo, dealerCode, scannedAt, route, stickerNo }) => ({ id, partNo, dealerCode, scannedAt, route: route ?? '', stickerNo: stickerNo ?? '' })) }),
           signal: AbortSignal.timeout(90000),
         })
@@ -1036,6 +901,11 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         throw new Error('เชื่อมต่อ API ไม่ได้ (ตรวจ VITE_SCANEX_API_URL และ SCANEX_ORIGIN)')
       }
       const data: { acceptedIds?: unknown; error?: unknown; detail?: unknown } = await response.json().catch(() => ({}))
+      if (response.status === 401) {
+        setSyncStatus('เซสชันหมดอายุ รายการยังอยู่ในเครื่อง กรุณาเข้าสู่ระบบใหม่แล้วกด Sync')
+        onSessionExpired()
+        return
+      }
       if (!response.ok) {
         const code = typeof data.detail === 'string' && data.detail ? data.detail : typeof data.error === 'string' ? data.error : ''
         const base = code.split(':')[0]
@@ -1065,28 +935,21 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
 
   return (
     <main className="scanex-loading" lang="th">
-      <button type="button" className="scanex-loading__back" onClick={() => { stopCamera(); onBack() }}>กลับหน้าหลัก</button>
-      <h1>Loading Scan</h1>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '12px 0' }}>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <span style={{ display: 'block', fontWeight: 700, marginBottom: 6 }}>Route</span>
-          <output aria-live="polite" style={{ display: 'block', minHeight: 48, padding: '8px 12px', boxSizing: 'border-box', borderRadius: 10, border: `2px solid ${routeOk ? '#45c8ec' : '#e0a33a'}`, fontSize: '1.2rem', fontWeight: 700, color: routeOk ? undefined : '#f3c46b' }}>
-            {routeOk ? route : 'ยังไม่มี Route'}</output>
-        </div>
-        <button type="button" style={{ width: 'auto', alignSelf: 'flex-end', minHeight: 48 }} disabled={scanning} onClick={() => void startCamera('route')}>สแกน Route</button>
-      </div>
+      <button type="button" className="scanex-loading__back" onClick={() => { stopCamera(); onBack() }}>กลับเมนู</button>
+      <h1>สแกนขึ้นอะไหล่</h1>
+      <p style={{ fontSize: '1.1rem', margin: '8px 0 12px' }}>Route <strong>{route}</strong></p>
       <div className="scanex-loading__stage" hidden={!scanning}>
         <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
-        <div ref={guideRef} className="scanex-loading__guide" hidden={mode === 'route'} style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
+        <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
         <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ซ้ำ?' : flash === 'err' ? '✕' : '✓'}</div>
       </div>
       <p className="scanex-loading__status" role="status" aria-live="polite">{status}</p>
       {scanning
         ? <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" style={{ flex: 2 }} onClick={stopCamera}>{mode === 'route' ? 'ยกเลิก' : 'หยุดสแกน'}</button>
+            <button type="button" style={{ flex: 2 }} onClick={stopCamera}>หยุดสแกน</button>
             {torchAvailable && <button type="button" style={{ flex: 1 }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
           </div>
-        : <button type="button" disabled={!routeOk} onClick={() => void startCamera('label')}>{routeOk ? 'เริ่มสแกน' : 'สแกน Route ก่อน'}</button>}
+        : <button type="button" onClick={() => void startCamera()}>เริ่มสแกน</button>}
       {repeat && <div role="alertdialog" aria-labelledby="scanex-repeat" style={{ margin: '12px 0', padding: 14, borderRadius: 14, background: '#4a3312', border: '2px solid #e0a33a' }}>
         <p id="scanex-repeat" style={{ margin: '0 0 10px', fontWeight: 700 }}>
           พบอะไหล่ซ้ำ<br />{repeat.dealerCode} | {repeat.partNo}<br />

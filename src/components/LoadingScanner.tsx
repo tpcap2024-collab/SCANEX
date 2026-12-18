@@ -187,6 +187,196 @@ function warpSize(quad: Quad, scale: number) {
 }
 
 
+// ---- Dealer-box anchor: find the printed box around the Dealer Code directly in the guide frame. ----
+// Part No. is printed on the same row, to the left of this box, so both fields are located from it
+// without needing the label's outer edge (which blends into grey boxes or nearby labels).
+function mapUV(m: ReturnType<typeof squareToQuad>, u: number, v: number): Point {
+  const z = m.g * u + m.h * v + 1
+  return [(m.a * u + m.b * v + m.c) / z, (m.d * u + m.e * v + m.f) / z]
+}
+// Sub-region of the box's own coordinate system (u, v in box widths/heights; u < 0 is left of the box).
+function boxRegion(box: Quad, u0: number, v0: number, u1: number, v1: number): Quad {
+  const m = squareToQuad(box)
+  return [mapUV(m, u0, v0), mapUV(m, u1, v0), mapUV(m, u1, v1), mapUV(m, u0, v1)]
+}
+function regionSize(q: Quad, minWidth: number) {
+  const width = (dist(q[0], q[1]) + dist(q[3], q[2])) / 2, height = (dist(q[0], q[3]) + dist(q[1], q[2])) / 2
+  const scale = Math.max(1, minWidth / Math.max(1, width))
+  return [Math.max(8, Math.round(width * scale)), Math.max(8, Math.round(height * scale))] as const
+}
+const dealerUV = [0.04, 0.12, 0.96, 0.88] as const
+const partUV = [-2.15, 0.02, -0.05, 0.9] as const
+
+function findDealerAnchors(data: Uint8ClampedArray, w: number, h: number): Quad[] {
+  const gray = new Uint8Array(w * h)
+  const histogram = new Uint32Array(256)
+  for (let i = 0; i < gray.length; i++) {
+    const p = i * 4
+    gray[i] = Math.min(data[p], data[p + 1], data[p + 2])
+    histogram[gray[i]]++
+  }
+  const pct = (f: number) => { let seen = 0; for (let v = 0; v < 256; v++) { seen += histogram[v]; if (seen >= gray.length * f) return v } return 255 }
+  const paper = pct(0.97)
+  const at = (x: number, y: number) => {
+    const xi = Math.round(x), yi = Math.round(y)
+    return xi < 0 || yi < 0 || xi >= w || yi >= h ? -1 : gray[yi * w + xi]
+  }
+  const queue = new Int32Array(w * h)
+  const found: { quad: Quad; score: number; cx: number; cy: number; bw: number }[] = []
+  // Local mean (box filter) so a faint or blurred box line still separates the box from the paper.
+  const integral = new Float64Array((w + 1) * (h + 1))
+  for (let y = 0; y < h; y++) {
+    let row = 0
+    for (let x = 0; x < w; x++) { row += gray[y * w + x]; integral[(y + 1) * (w + 1) + x + 1] = integral[y * (w + 1) + x + 1] + row }
+  }
+  const radius = Math.max(4, Math.round(w / 90))
+  const localMean = new Float32Array(w * h)
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - radius), y1 = Math.min(h, y + radius + 1)
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - radius), x1 = Math.min(w, x + radius + 1)
+      const sum = integral[y1 * (w + 1) + x1] - integral[y0 * (w + 1) + x1] - integral[y1 * (w + 1) + x0] + integral[y0 * (w + 1) + x0]
+      localMean[y * w + x] = sum / ((x1 - x0) * (y1 - y0))
+    }
+  }
+  // Global brightness levels first, then "not darker than the surroundings" (adaptive) levels.
+  const passes: { threshold: number; adaptive: number }[] = [
+    ...[paper - 12, paper - 25, paper - 40, paper - 55, paper - 70, paper - 90].filter(t => t >= 45).map(threshold => ({ threshold, adaptive: 0 })),
+    ...[4, 8, 14, 22].map(adaptive => ({ threshold: Math.max(45, paper - 110), adaptive })),
+  ]
+  for (const { threshold, adaptive } of passes) {
+    const mask = new Uint8Array(w * h)
+    for (let i = 0; i < mask.length; i++) {
+      if (gray[i] >= threshold && (!adaptive || gray[i] >= localMean[i] - adaptive)) mask[i] = 1
+    }
+    if (adaptive) {
+      // Thicken dark lines by 1 px so small gaps in a faint box border do not join the box to the paper.
+      const thin = mask.slice()
+      for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+        const i = y * w + x
+        if (thin[i] && !(thin[i - 1] && thin[i + 1] && thin[i - w] && thin[i + w] && thin[i - w - 1] && thin[i - w + 1] && thin[i + w - 1] && thin[i + w + 1])) mask[i] = 0
+      }
+    }
+    for (let i = 0; i < mask.length; i++) {
+      if (!mask[i]) continue
+      let head = 0, tail = 0
+      let tl = i, tr = i, br = i, bl = i, sMin = Infinity, sMax = -Infinity, dMin = Infinity, dMax = -Infinity
+      mask[i] = 0
+      queue[tail++] = i
+      while (head < tail) {
+        const p = queue[head++], x = p % w, y = (p - x) / w
+        const s = x + y, d = x - y
+        if (s < sMin) { sMin = s; tl = p }
+        if (s > sMax) { sMax = s; br = p }
+        if (d > dMax) { dMax = d; tr = p }
+        if (d < dMin) { dMin = d; bl = p }
+        if (x > 0 && mask[p - 1]) { mask[p - 1] = 0; queue[tail++] = p - 1 }
+        if (x + 1 < w && mask[p + 1]) { mask[p + 1] = 0; queue[tail++] = p + 1 }
+        if (y > 0 && mask[p - w]) { mask[p - w] = 0; queue[tail++] = p - w }
+        if (y + 1 < h && mask[p + w]) { mask[p + w] = 0; queue[tail++] = p + w }
+      }
+      if (tail < 60) continue
+      const pt = (p: number): Point => [p % w, Math.floor(p / w)]
+      const quad: Quad = [pt(tl), pt(tr), pt(br), pt(bl)]
+      const top = dist(quad[0], quad[1]), bottom = dist(quad[3], quad[2])
+      const left = dist(quad[0], quad[3]), right = dist(quad[1], quad[2])
+      const bw = (top + bottom) / 2, bh = (left + right) / 2
+      if (bw < w * 0.07 || bw > w * 0.36 || bh < 7) continue
+      const aspect = bw / bh
+      if (aspect < 2.8 || aspect > 5.6) continue
+      if (Math.min(top, bottom) / Math.max(top, bottom) < 0.6 || Math.min(left, right) / Math.max(left, right) < 0.55) continue
+      const fill = tail / Math.max(1, polygonArea(quad))
+      if (fill < 0.5 || fill > 1.15) continue
+      const tilt = (a: Point, b: Point) => Math.abs(Math.atan2(b[1] - a[1], b[0] - a[0])) * 180 / Math.PI
+      if (tilt(quad[0], quad[1]) > maxTiltDeg || tilt(quad[3], quad[2]) > maxTiltDeg) continue
+      // A printed box has a thin dark line with label paper beyond it: sample just past the line.
+      const m = squareToQuad(quad)
+      const reach = Math.max(4, bh * 0.35) / bh
+      let brightSides = 0
+      for (const [u0, v0, du, dv] of [[0, -reach, 1, 0], [0, 1 + reach, 1, 0], [-reach * bh / bw, 0, 0, 1]] as const) {
+        const values: number[] = []
+        for (let k = 1; k < 10; k++) {
+          const t = k / 10
+          const [x, y] = mapUV(m, u0 + du * t, v0 + dv * t)
+          const g = at(x, y)
+          if (g >= 0) values.push(g)
+        }
+        values.sort((a, b) => a - b)
+        if (values.length >= 6 && values[Math.floor(values.length / 2)] >= threshold - 10) brightSides++
+      }
+      if (brightSides < 2) continue
+      // The Part No. strip to the left must be inside the frame.
+      const strip = boxRegion(quad, partUV[0], partUV[1], partUV[2], partUV[3])
+      if (strip.some(([x, y]) => x < -2 || y < -2 || x > w + 1 || y > h + 1)) continue
+      const score = Math.min(1, fill) - Math.abs(Math.log(aspect / 3.8)) + brightSides * 0.1
+      const cx = (quad[0][0] + quad[2][0]) / 2, cy = (quad[0][1] + quad[2][1]) / 2
+      const same = found.find(f => Math.abs(f.cx - cx) < bw * 0.3 && Math.abs(f.cy - cy) < bh * 0.5)
+      if (same) { if (score > same.score) Object.assign(same, { quad, score, cx, cy, bw }) }
+      else found.push({ quad, score, cx, cy, bw })
+    }
+  }
+  found.sort((a, b) => b.score - a.score)
+  return found.slice(0, 2).map(f => f.quad)
+}
+
+type AnchorRead = { dealer: HTMLCanvasElement; part: HTMLCanvasElement; box: Quad; strip: Quad }
+function regionCanvas(src: Uint8ClampedArray, sw: number, sh: number, quad: Quad, minWidth: number) {
+  const [W, H] = regionSize(quad, minWidth)
+  const padding = 20
+  const canvas = document.createElement('canvas')
+  canvas.width = W + 2 * padding
+  canvas.height = H + 2 * padding
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  ctx.fillStyle = '#fff'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  ctx.putImageData(new ImageData(warpQuad(src, sw, sh, quad, W, H), W, H), padding, padding)
+  return canvas
+}
+// Locate Dealer box(es) in the guide frame and cut out the Dealer and Part No. regions (straightened).
+function findAnchorRegions(frame: HTMLCanvasElement): AnchorRead[] {
+  const scale = Math.min(1, 640 / frame.width)
+  const small = document.createElement('canvas')
+  small.width = Math.max(1, Math.round(frame.width * scale))
+  small.height = Math.max(1, Math.round(frame.height * scale))
+  const ctx = small.getContext('2d')
+  const source = frame.getContext('2d')
+  if (!ctx || !source) return []
+  ctx.drawImage(frame, 0, 0, small.width, small.height)
+  const boxes = findDealerAnchors(ctx.getImageData(0, 0, small.width, small.height).data, small.width, small.height)
+  if (!boxes.length) return []
+  const pixels = source.getImageData(0, 0, frame.width, frame.height).data
+  const out: AnchorRead[] = []
+  for (const smallBox of boxes) {
+    const box = smallBox.map(([x, y]) => [x / scale, y / scale] as Point) as unknown as Quad
+    const dealerQuad = boxRegion(box, dealerUV[0], dealerUV[1], dealerUV[2], dealerUV[3])
+    const strip = boxRegion(box, partUV[0], partUV[1], partUV[2], partUV[3])
+    const dealer = regionCanvas(pixels, frame.width, frame.height, dealerQuad, 348)
+    const part = regionCanvas(pixels, frame.width, frame.height, strip, 460)
+    if (dealer && part) out.push({ dealer, part, box, strip })
+  }
+  return out
+}
+// Guide frame preview with the Dealer box and the Part No. strip outlined (check panel).
+function anchorPreview(frame: HTMLCanvasElement, anchor: AnchorRead) {
+  const canvas = document.createElement('canvas')
+  canvas.width = 360
+  canvas.height = Math.round(360 * frame.height / frame.width)
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return ''
+  ctx.drawImage(frame, 0, 0, canvas.width, canvas.height)
+  const k = canvas.width / frame.width
+  ctx.lineWidth = 2
+  for (const [quad, color] of [[anchor.box, '#e11d48'], [anchor.strip, '#2563eb']] as const) {
+    ctx.strokeStyle = color
+    ctx.beginPath()
+    quad.forEach(([x, y], i) => (i ? ctx.lineTo(x * k, y * k) : ctx.moveTo(x * k, y * k)))
+    ctx.closePath()
+    ctx.stroke()
+  }
+  return canvas.toDataURL('image/jpeg', 0.7)
+}
+
 // Find the label in the guide crop and return straightened candidates (tilt and angle corrected).
 // Up to two guesses: see findLabelQuads.
 function findPhotoLabels(image: HTMLCanvasElement): HTMLCanvasElement[] {
@@ -599,6 +789,21 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     }
   }
 
+  // Read Dealer (inside its printed box) and Part No. (same row, left of the box).
+  async function readAnchors(worker: Worker, anchors: AnchorRead[], active: () => boolean) {
+    let fallback: { reading: Reading; anchor: AnchorRead } | null = null
+    for (const anchor of anchors) {
+      const dealer = await readOcrField(worker, anchor.dealer, parseDealer, active)
+      if (!dealer || !active()) return null
+      const part = await readOcrField(worker, anchor.part, parsePartLoose, active)
+      if (!part || !active()) return null
+      const reading: Reading = { dealerCode: dealer.value, partNo: part.value, ocrText: `box: ${dealer.raw}\nbox: ${part.raw}`, conflict: dealer.conflict || part.conflict }
+      if (!reading.conflict && reading.dealerCode && reading.partNo) return { reading, anchor }
+      if (!fallback || reading.dealerCode || reading.partNo) fallback = { reading, anchor }
+    }
+    return fallback
+  }
+
   // Try each label candidate; stop at the first complete reading without conflict.
   async function readLabels(worker: Worker, labels: HTMLCanvasElement[], active: () => boolean) {
     let fallback: { reading: Reading; label: HTMLCanvasElement } | null = null
@@ -631,10 +836,11 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       const video = videoRef.current, guide = guideRef.current
       if (!active() || !video || !guide || video.readyState < 2) continue
       let labels: HTMLCanvasElement[] = []
+      let anchors: AnchorRead[] = []
       let frame: HTMLCanvasElement | null = null
-      try { frame = cropLabel(video, guide); labels = findPhotoLabels(frame) } catch { labels = [] }
+      try { frame = cropLabel(video, guide); anchors = findAnchorRegions(frame); labels = findPhotoLabels(frame) } catch { labels = []; anchors = [] }
       stat.frames++
-      if (!labels.length) {
+      if (!labels.length && !anchors.length) {
         // Every ~2 s show what the camera sees inside the guide, to check focus / glare.
         if (frame && stat.frames % 10 === 1) { const preview = framePreview(frame); setCheck(c => ({ ...c, ...stat, frame: preview, seeing: false })) }
         else setCheck(c => ({ ...c, ...stat, seeing: false }))
@@ -649,13 +855,26 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       if (!armed && Date.now() - lastSeenAt < 1500) { setCheck(c => ({ ...c, ...stat, seeing: true })); continue }
       setStatus('กำลังอ่าน…')
       const started = performance.now()
-      let result: { reading: Reading; label: HTMLCanvasElement } | null
-      try { result = await readLabels(worker, labels, active) } catch { result = null }
+      // Main: Dealer box anchor. Check: label-edge method. If both read a field, values must match.
+      let byBox: { reading: Reading; anchor: AnchorRead } | null = null
+      let byLabel: { reading: Reading; label: HTMLCanvasElement } | null = null
+      try {
+        if (anchors.length) byBox = await readAnchors(worker, anchors, active)
+        if (active() && labels.length) byLabel = await readLabels(worker, labels, active)
+      } catch { byBox = null; byLabel = null }
       if (!active()) return
-      const reading = result?.reading ?? null
-      const preview = labelPreview(result?.label ?? labels[0])
+      const a = byBox?.reading, b = byLabel?.reading
+      const disagree = (x?: string, y?: string) => Boolean(x && y && x !== y)
+      const reading: Reading | null = a || b ? {
+        dealerCode: a?.dealerCode || b?.dealerCode || '',
+        partNo: a?.partNo || b?.partNo || '',
+        ocrText: [a?.ocrText, b?.ocrText].filter(Boolean).join('\n'),
+        conflict: Boolean(a?.conflict || b?.conflict || disagree(a?.dealerCode, b?.dealerCode) || disagree(a?.partNo, b?.partNo)),
+      } : null
+      const preview = byBox && frame ? anchorPreview(frame, byBox.anchor) : labelPreview(byLabel?.label ?? labels[0] ?? frame!)
       stat.reads++
-      const [rawDealer = '', rawPart = ''] = (reading?.ocrText ?? '').split('\n')
+      const lines = (reading?.ocrText ?? '').split('\n')
+      const rawDealer = [lines[0], lines[2]].filter(Boolean).join(' · '), rawPart = [lines[1], lines[3]].filter(Boolean).join(' · ')
       setCheck(c => ({ ...c, ...stat, seeing: true, ms: Math.round(performance.now() - started), label: preview,
         dealer: reading?.dealerCode ?? '', part: reading?.partNo ?? '', rawDealer, rawPart }))
       if (!reading || reading.conflict || !reading.dealerCode || !reading.partNo) { pendingKey = ''; continue }
@@ -844,7 +1063,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
             <img src={check.frame} alt="ภาพในกรอบเล็ง" style={{ display: 'block', width: '100%', maxWidth: 240, borderRadius: 6, marginBottom: 8 }} />
           </>}
           {check.label && <>
-            <p style={{ margin: '0 0 4px' }}>อ่านครั้งล่าสุด (ฉลากที่ดัดตรงแล้ว):</p>
+            <p style={{ margin: '0 0 4px' }}>อ่านครั้งล่าสุด (แดง = กรอบ Dealer, น้ำเงิน = แถว Part No.):</p>
             <img src={check.label} alt="ฉลากที่ระบบดัดตรงแล้ว พร้อมกรอบที่ใช้อ่าน" style={{ display: 'block', width: '100%', maxWidth: 360, borderRadius: 6 }} />
             <p style={{ margin: '6px 0 2px' }}><span style={{ color: '#4ade80' }}>■ Dealer</span> {check.dealer || '✗'} <span style={{ color: '#94a3b8' }}>อ่านได้: “{check.rawDealer}”</span></p>
             <p style={{ margin: 0 }}><span style={{ color: '#60a5fa' }}>■ Part</span> {check.part || '✗'} <span style={{ color: '#94a3b8' }}>อ่านได้: “{check.rawPart}”</span></p>

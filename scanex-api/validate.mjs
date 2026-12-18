@@ -5,5 +5,6 @@ export function validBatch(rows) {
     typeof r.dealerCode === 'string' && /^[0-9]{5}[A-Z]$/.test(r.dealerCode) &&
     typeof r.partNo === 'string' && /^[A-Z0-9]{5}-[A-Z0-9]{5}$/.test(r.partNo) &&
     typeof r.scannedAt === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(r.scannedAt) && Number.isFinite(Date.parse(r.scannedAt)) &&
-    (r.route === undefined || (typeof r.route === 'string' && (r.route === '' || /^[A-Z0-9][A-Z0-9()_-]{0,19}$/.test(r.route)))))
+    (r.route === undefined || (typeof r.route === 'string' && (r.route === '' || /^[A-Z0-9][A-Z0-9()_-]{0,19}$/.test(r.route)))) &&
+    (r.stickerNo === undefined || (typeof r.stickerNo === 'string' && (r.stickerNo === '' || /^[A-Z0-9]{6,24}$/.test(r.stickerNo)))))
 }

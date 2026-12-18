@@ -14,11 +14,12 @@ async function sync(rows) {
     body: JSON.stringify({ secret: SCANEX_GAS_SECRET, rows: rows.map(row => ({ ...row, route: row.route ?? '' })) }),
     redirect: 'follow', signal: AbortSignal.timeout(45000),
   })
-  if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error('Apps Script did not return JSON; check deployment access')
+  if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error(`gas_not_json:${response.status}`)
   const data = await response.json()
   if (data.ok !== true || !Array.isArray(data.acceptedIds)) {
     const code = typeof data.error === 'string' && /^[a-z_]{1,40}$/.test(data.error) ? data.error : 'invalid_response'
-    throw new Error(code)
+    const step = typeof data.step === 'string' && /^[a-z_]{1,20}$/.test(data.step) ? `:${data.step}` : ''
+    throw new Error(code + step)
   }
   const requested = new Set(rows.map(row => row.id))
   return { acceptedIds: [...new Set(data.acceptedIds.filter(id => requested.has(id)))] }
@@ -31,7 +32,10 @@ createServer(async (req, res) => {
   }
   if (req.url === '/health' && req.method === 'GET') return send(200, { ok: true })
   if (req.url !== '/api/loading-ocr-sync') return send(404, { error: 'not_found' })
-  if (req.headers.origin !== origin) return send(403, { error: 'origin_not_allowed' })
+  if (req.headers.origin !== origin) {
+    console.error('Rejected origin', String(req.headers.origin ?? 'none').slice(0, 100), 'expected', origin)
+    return send(403, { error: 'origin_not_allowed' })
+  }
   res.setHeader('Access-Control-Allow-Origin', origin)
   res.setHeader('Vary', 'Origin')
   if (req.method === 'OPTIONS') {
@@ -57,6 +61,7 @@ createServer(async (req, res) => {
     return send(result.acceptedIds.length ? 200 : 409, result)
   } catch (error) {
     console.error('Loading sync failed', error?.message ?? 'unknown')
-    return send(502, { error: 'sheet_write_not_confirmed' })
+    const detail = String(error?.message ?? 'unknown').replace(/[^a-z0-9_:]/gi, '').slice(0, 60)
+    return send(502, { error: 'sheet_write_not_confirmed', detail })
   } finally { active-- }
 }).listen(Number(process.env.PORT ?? 10000), '0.0.0.0')

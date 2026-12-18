@@ -3,13 +3,22 @@ import type { Worker } from 'tesseract.js'
 import './LoadingScanner.css'
 
 type Reading = { dealerCode: string; partNo: string; ocrText: string; conflict?: boolean }
-type TestRow = { id: string; dealerCode: string; partNo: string; scannedAt: string; synced: boolean }
+type TestRow = { id: string; dealerCode: string; partNo: string; scannedAt: string; synced: boolean; route?: string }
+const routeKey = 'scanex.loading.route.v1'
+// Route names such as C31, CN2 or C01(1). Older queued rows may have no route.
+const routePattern = /^[A-Z0-9][A-Z0-9()_-]{0,19}$/
+function cleanRoute(value: string) {
+  return value.normalize('NFKC').toUpperCase().replace(/\s+/g, '')
+}
+function loadRoute() {
+  try { const saved = cleanRoute(localStorage.getItem(routeKey) ?? ''); return routePattern.test(saved) ? saved : '' } catch { return '' }
+}
 const queueKey = 'scanex.loading.ocr-test.v1'
 const apiBase = ((import.meta as ImportMeta & { env?: { VITE_SCANEX_API_URL?: string } }).env?.VITE_SCANEX_API_URL ?? '').trim().replace(/\/+$/, '')
 function loadRows(): TestRow[] {
   try {
     const data: unknown = JSON.parse(localStorage.getItem(queueKey) ?? '[]')
-    return Array.isArray(data) ? data.filter(row => row && ['id', 'dealerCode', 'partNo', 'scannedAt'].every(key => typeof row[key] === 'string') && typeof row.synced === 'boolean') : []
+    return Array.isArray(data) ? data.filter(row => row && ['id', 'dealerCode', 'partNo', 'scannedAt'].every(key => typeof row[key] === 'string') && typeof row.synced === 'boolean' && (row.route === undefined || typeof row.route === 'string')) : []
   } catch { return [] }
 }
 
@@ -255,7 +264,8 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   const rowsRef = useRef(rows)
   const syncBusy = useRef(false)
   const [syncing, setSyncing] = useState(false)
-  const [syncKey, setSyncKey] = useState('')
+  const [route, setRoute] = useState(loadRoute)
+  const routeOk = routePattern.test(route)
   const [syncStatus, setSyncStatus] = useState('')
   const pending = rows.filter(row => !row.synced).length
   const photoInputRef = useRef<HTMLInputElement>(null)
@@ -326,6 +336,22 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     } catch { /* Do not discard a successful scan if sound fails. */ }
   }
 
+  function changeRoute(value: string) {
+    const next = cleanRoute(value).slice(0, 20)
+    setRoute(next)
+    try { if (routePattern.test(next)) localStorage.setItem(routeKey, next) } catch { /* Route memory is optional. */ }
+  }
+
+  function deleteRow(row: TestRow) {
+    if (syncBusy.current) return
+    const message = row.synced
+      ? `ลบ ${row.partNo} | ${row.dealerCode} ออกจากรายการในเครื่องนี้?\nแถวในชีตจะยังอยู่`
+      : `ลบ ${row.partNo} | ${row.dealerCode} ออกจากคิว?\nรายการนี้จะไม่ถูกส่งไปชีต`
+    if (!window.confirm(message)) return
+    try { saveRows(rowsRef.current.filter(item => item.id !== row.id)) }
+    catch { setSyncStatus('ลบไม่สำเร็จ กรุณาลองใหม่') }
+  }
+
   function saveRows(next: TestRow[]) {
     localStorage.setItem(queueKey, JSON.stringify(next))
     rowsRef.current = next
@@ -333,7 +359,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   }
 
   async function syncRows() {
-    if (!apiBase || !syncKey.trim() || syncBusy.current) return
+    if (!apiBase || syncBusy.current) return
     const batch = rowsRef.current.filter(row => !row.synced).slice(0, 100)
     if (!batch.length) return
     syncBusy.current = true
@@ -341,11 +367,11 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     setSyncStatus('กำลังส่งไป Google Sheets…')
     try {
       const response = await fetch(`${apiBase}/api/loading-ocr-sync`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${syncKey.trim()}` },
-        body: JSON.stringify({ rows: batch.map(({ id, partNo, dealerCode, scannedAt }) => ({ id, partNo, dealerCode, scannedAt })) }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rows: batch.map(({ id, partNo, dealerCode, scannedAt, route }) => ({ id, partNo, dealerCode, scannedAt, route: route ?? '' })) }),
         signal: AbortSignal.timeout(60000),
       })
-      if (response.status === 401) throw new Error('Sync key ไม่ถูกต้อง')
+      if (response.status === 403) throw new Error('API ไม่อนุญาต URL ของแอปนี้')
       if (!response.ok) throw new Error(`ส่งไม่สำเร็จ (${response.status})`)
       const data: { acceptedIds?: unknown } = await response.json()
       if (!Array.isArray(data.acceptedIds)) throw new Error('API ไม่ยืนยันรายการ')
@@ -407,6 +433,11 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     const video = videoRef.current
     const guide = guideRef.current
     if (busy.current) return
+    if (!routeOk) {
+      setStatus('ใส่ชื่อ Route ก่อนสแกน')
+      return
+    }
+    const scanRoute = route
     if (file && (file.size === 0 || file.size > 15 * 1024 * 1024)) {
       setResult(null)
       setStatus('เลือกรูปภาพขนาดไม่เกิน 15 MB')
@@ -527,10 +558,10 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
         return
       }
       const row: TestRow = { id: crypto.randomUUID(), dealerCode: reading.dealerCode, partNo: reading.partNo,
-        scannedAt: new Date().toISOString(), synced: false }
+        scannedAt: new Date().toISOString(), synced: false, route: scanRoute }
       try { saveRows([...rowsRef.current, row]) }
       catch { setStatus('บันทึกคิวในเครื่องไม่ได้ กรุณาลองใหม่'); return }
-      setStatus('สแกนสำเร็จ พร้อมสแกนใบถัดไป')
+      setStatus(`สแกนสำเร็จ (Route ${scanRoute}) พร้อมสแกนใบถัดไป`)
       void beep()
     } catch (error) {
       if (id !== epoch.current) return
@@ -557,6 +588,14 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     <main className="scanex-loading" lang="th">
       <button type="button" className="scanex-loading__back" onClick={onBack}>กลับหน้าหลัก / ปิดกล้อง</button>
       <h1>Loading Scan</h1>
+      <label style={{ display: 'block', margin: '12px 0' }}>
+        <span style={{ display: 'block', fontWeight: 700, marginBottom: 6 }}>Route</span>
+        <input value={route} placeholder="เช่น C31" maxLength={20} autoCapitalize="characters" autoComplete="off"
+          disabled={phase === 'reading'}
+          onChange={(event: { currentTarget: HTMLInputElement }) => changeRoute(event.currentTarget.value)}
+          style={{ width: '100%', boxSizing: 'border-box', minHeight: 48, padding: '8px 12px', borderRadius: 10, border: `2px solid ${routeOk ? '#45c8ec' : '#e0a33a'}`, fontSize: '1.2rem', fontWeight: 700 }} />
+        {!routeOk && <small style={{ color: '#f3c46b' }}>ใส่ชื่อ Route ก่อนสแกน (ตัวอักษร/ตัวเลข เช่น C31, CN2)</small>}
+      </label>
       <p>ทดสอบ Part No. / Dealer Code: เลือกรูปปกติได้ ไม่ต้องครอป ให้เห็นฉลากขาวแนวนอนใบเดียวชัดๆ</p>
       <div className="scanex-loading__stage" hidden={phase === 'off' || (phase === 'reading' && !streamRef.current)}>
         <video ref={videoRef} autoPlay muted playsInline aria-label="ภาพจากกล้องหลัง" />
@@ -569,7 +608,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       </figure>}
       {phase === 'off'
         ? <button type="button" onClick={() => void openCamera()}>เปิดกล้องหลัง</button>
-        : <button type="button" disabled={phase !== 'ready'} onClick={() => void scan()}>{phase === 'reading' ? 'กำลังอ่าน…' : result ? 'สแกนใหม่' : 'สแกนฉลาก'}</button>}
+        : <button type="button" disabled={phase !== 'ready' || !routeOk} onClick={() => void scan()}>{phase === 'reading' ? 'กำลังอ่าน…' : result ? 'สแกนใหม่' : 'สแกนฉลาก'}</button>}
       <input
         ref={photoInputRef}
         type="file"
@@ -584,7 +623,7 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       />
       <button
         type="button"
-        disabled={phase === 'opening' || phase === 'reading'}
+        disabled={phase === 'opening' || phase === 'reading' || !routeOk}
         onClick={() => photoInputRef.current?.click()}
       >เลือกรูปฉลากจากแกลเลอรี</button>
       {result && <dl className="scanex-loading__result">
@@ -594,14 +633,16 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
       <section aria-label="OCR test results">
         <h2>OCR test ({rows.length})</h2>
           <p>รอส่ง {pending} รายการ</p>
-          {apiBase ? <label>Sync key <input type="password" autoComplete="off" value={syncKey}
-            onChange={(event: { currentTarget: HTMLInputElement }) => setSyncKey(event.currentTarget.value)} /></label>
-            : <p>ยังไม่ได้ตั้งค่า VITE_SCANEX_API_URL</p>}
-          <button type="button" disabled={!apiBase || !syncKey.trim() || !pending || syncing}
+          {!apiBase && <p>ยังไม่ได้ตั้งค่า VITE_SCANEX_API_URL</p>}
+          <button type="button" disabled={!apiBase || !pending || syncing}
             onClick={() => void syncRows()}>{syncing ? 'กำลังส่ง…' : 'Sync'}</button>
           <p role="status">{syncStatus}</p>
         <ol style={{ paddingInlineStart: 24, overflowWrap: 'anywhere' }}>
-          {rows.map(row => <li key={row.id}>{row.partNo} | {row.dealerCode} | {row.synced ? 'ส่งแล้ว' : 'รอส่ง'}</li>)}
+          {rows.map(row => <li key={row.id} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+            <span style={{ flex: 1, minWidth: 0 }}>{row.route || 'ไม่ระบุ Route'} | {row.partNo} | {row.dealerCode} | {row.synced ? 'ส่งแล้ว' : 'รอส่ง'}</span>
+            <button type="button" disabled={syncing} onClick={() => deleteRow(row)}
+              style={{ width: 'auto', minHeight: 36, padding: '4px 12px', background: '#5a1f2b', color: '#ffd9df', borderColor: '#a8475a' }}>ลบ</button>
+          </li>)}
         </ol>
       </section>
       {result?.ocrText !== undefined && (!result.dealerCode || !result.partNo) && (

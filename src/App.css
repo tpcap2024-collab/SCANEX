@@ -37,3 +37,39 @@ footer { margin-top: 24px; color: #a7bdd8; font-size: .75rem; }
 .scanex-home__report { background: #112238; }
 .scanex-home__footer { text-align: center; margin-top: 22px; color: #b7c9df; font-style: italic; }
 @media (max-width: 350px) { .scanex-home__queue .scanex-home__icon { display: none; } }
+/* ---- Login, points, route, menu ---- */
+.scanex-login { display: grid; gap: 6px; padding: 18px; border: 1px solid #365679; border-radius: 18px; background: #10233d; }
+.scanex-login h2 { margin: 0 0 6px; }
+.scanex-login label { font-weight: 700; margin-top: 6px; }
+.scanex-login input { min-height: 48px; padding: 8px 12px; border-radius: 10px; border: 1px solid #48789d; background: #0b1a2e; color: #f4f8ff; font: inherit; font-size: 1.1rem; }
+.scanex-login button, .scanex-route button { min-height: 48px; border: 0; border-radius: 12px; background: #4cc3ee; color: #062033; font: 700 1rem system-ui, sans-serif; cursor: pointer; }
+.scanex-login button { margin-top: 6px; }
+.scanex-login button:disabled { opacity: .5; cursor: not-allowed; }
+.scanex-login__error { min-height: 1.3em; margin: 0; color: #fca5a5; font-size: .88rem; }
+.scanex-login__notice { margin: 0; padding: 8px 10px; border-radius: 10px; background: #4a3312; color: #ffe8b0; }
+.scanex-user { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 16px; }
+.scanex-user strong { display: block; font-size: 1.15rem; }
+.scanex-ghost { min-height: 40px; padding: 6px 12px; border: 1px solid #48789d; border-radius: 10px; background: transparent; color: #f0f8ff; font: inherit; cursor: pointer; }
+.scanex-points { padding: 18px; border: 1px solid #365679; border-radius: 18px; background: #10233d; text-align: center; }
+.scanex-points h2 { margin: 0; font-size: .95rem; color: #b7c9df; font-weight: 600; }
+.scanex-points__big { margin: 4px 0; font-size: clamp(2.6rem, 13vw, 3.6rem); font-weight: 800; line-height: 1.1; color: #fbbf24; }
+.scanex-points__rule, .scanex-points__sub { margin: 2px 0; color: #b7c9df; font-size: .85rem; }
+.scanex-points__list { list-style: none; margin: 10px 0 0; padding: 0; text-align: left; }
+.scanex-points__list li { display: flex; justify-content: space-between; gap: 8px; padding: 8px 2px; border-top: 1px solid #24405e; font-size: .88rem; overflow-wrap: anywhere; }
+.scanex-points__list b { color: #4ade80; }
+.scanex-route { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding: 14px 16px; border: 1px solid #365679; border-radius: 18px; background: #10233d; }
+.scanex-route h2 { margin: 0; font-size: .9rem; color: #b7c9df; font-weight: 600; }
+.scanex-route p { margin: 2px 0 0; font-size: 1.5rem; font-weight: 800; }
+.scanex-route__value { color: #4ade80; }
+.scanex-route__empty { color: #f3c46b; font-size: 1.05rem !important; }
+.scanex-route button { flex: none; padding: 0 16px; }
+.scanex-route__hint { margin: 10px 2px 0; color: #f3c46b; font-size: .88rem; }
+.scanex-menu { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+.scanex-menu button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 140px; padding: 12px 8px; border: 1px solid #365679; border-radius: 18px; background: #10233d; color: #f4f8ff; font: 700 .95rem system-ui, sans-serif; text-align: center; cursor: pointer; }
+.scanex-menu button:first-child:not(:disabled) { background: #0849c9; border-color: #3a78f3; }
+.scanex-menu button:disabled { opacity: .55; cursor: not-allowed; }
+.scanex-menu svg { width: 58px; height: 58px; color: #a4eff8; }
+.scanex-menu small { margin: 0; font-size: .75rem; }
+.scanex-soon { border: 1px solid currentColor; border-radius: 999px; padding: 1px 8px; color: #fbbf24 !important; }
+.scanex-home button:focus-visible, .scanex-home input:focus-visible { outline: 3px solid #7cf0ff; outline-offset: 3px; }
+@media (max-width: 340px) { .scanex-menu { grid-template-columns: 1fr; } .scanex-route { flex-wrap: wrap; } }

@@ -22,13 +22,11 @@ function loadRows(): TestRow[] {
   } catch { return [] }
 }
 
-type Phase = 'off' | 'opening' | 'ready' | 'reading'
 
 // Lower resolution = faster OCR. Text inside the guide still needs ~20px height.
 const cameraWidth = 1280
 const cameraHeight = 720
 const guideMaxWidth = 960
-const photoMaxSide = 1600
 
 function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
   const v = video.getBoundingClientRect()
@@ -50,22 +48,6 @@ function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
   if (!ctx) throw new Error('อุปกรณ์นี้ไม่สามารถอ่านภาพจากกล้องได้')
   ctx.drawImage(video, x, y, w, h, 0, 0, canvas.width, canvas.height)
   return canvas
-}
-
-async function photoCanvas(file: File) {
-  const bitmap = await createImageBitmap(file)
-  try {
-    const scale = Math.min(1, photoMaxSide / Math.max(bitmap.width, bitmap.height))
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale))
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale))
-    const ctx = canvas.getContext('2d')
-    if (!ctx) throw new Error('image-canvas-unavailable')
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-    return canvas
-  } finally {
-    bitmap.close()
-  }
 }
 
 // Find a bright, horizontal label in a downsampled photo. No manual crop required.
@@ -239,10 +221,6 @@ async function readDealerField(worker: Worker, label: HTMLCanvasElement, active:
   return shifted.value || shifted.conflict ? { ...shifted, raw } : { ...first, raw }
 }
 
-// Per tap: up to cameraFrames quick label checks, and at most cameraOcrRuns OCR passes.
-const cameraFrames = 20
-const cameraOcrRuns = 3
-
 function releaseWorker(worker: Worker | null) {
   if (worker) void worker.terminate().catch(() => undefined)
 }
@@ -256,106 +234,208 @@ function cameraError(error: unknown) {
   return 'เปิดกล้องไม่สำเร็จ กรุณาลองอีกครั้ง'
 }
 
+// Short beep as a WAV data URI: plays through <audio>, which Android unlocks on the first tap.
+function makeBeepUri() {
+  const rate = 22050, length = Math.round(rate * 0.14)
+  const bytes = new Uint8Array(44 + length)
+  const view = new DataView(bytes.buffer)
+  const text = (offset: number, value: string) => { for (let i = 0; i < value.length; i++) bytes[offset + i] = value.charCodeAt(i) }
+  text(0, 'RIFF'); view.setUint32(4, 36 + length, true); text(8, 'WAVEfmt ')
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true)
+  view.setUint32(24, rate, true); view.setUint32(28, rate, true); view.setUint16(32, 1, true); view.setUint16(34, 8, true)
+  text(36, 'data'); view.setUint32(40, length, true)
+  for (let i = 0; i < length; i++) {
+    const fade = Math.min(1, i / 200, (length - i) / 400)
+    bytes[44 + i] = 128 + Math.round(110 * fade * Math.sin(2 * Math.PI * 1500 * i / rate))
+  }
+  let binary = ''
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i])
+  return `data:audio/wav;base64,${btoa(binary)}`
+}
+
+const syncErrors: Record<string, string> = {
+  origin_not_allowed: 'API ไม่อนุญาต URL ของแอปนี้ (ตรวจ SCANEX_ORIGIN)',
+  invalid_rows: 'ข้อมูลบางรายการไม่ถูกต้อง',
+  not_configured: 'Apps Script ยังตั้งค่าไม่ครบ',
+  unauthorized: 'SCANEX_GAS_SECRET ใน Render กับ Apps Script ไม่ตรงกัน',
+  busy_retry: 'ระบบไม่ว่าง ลองใหม่อีกครั้ง',
+}
+
+type Flash = '' | 'ok' | 'dup'
+
 export default function LoadingScanner({ onBack }: { onBack: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
-  const audioRef = useRef<AudioContext | null>(null)
-  const [cropPreview, setCropPreview] = useState('')
-  const [rows, setRows] = useState<TestRow[]>(loadRows)
-  const rowsRef = useRef(rows)
-  const syncBusy = useRef(false)
-  const [syncing, setSyncing] = useState(false)
-  const [route, setRoute] = useState(loadRoute)
-  const routeOk = routePattern.test(route)
-  const [syncStatus, setSyncStatus] = useState('')
-  const pending = rows.filter(row => !row.synced).length
-  const photoInputRef = useRef<HTMLInputElement>(null)
   const guideRef = useRef<HTMLDivElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const workerRef = useRef<Worker | null>(null)
-  const epoch = useRef(0)
-  const busy = useRef(false)
-  const [phase, setPhase] = useState<Phase>('off')
-  const [status, setStatus] = useState('กดเปิดกล้องเพื่อเริ่มทดสอบ')
-  const [result, setResult] = useState<Reading | null>(null)
+  const beepRef = useRef<HTMLAudioElement | null>(null)
+  const loopId = useRef(0)
+  const syncBusy = useRef(false)
+  const [rows, setRows] = useState<TestRow[]>(loadRows)
+  const rowsRef = useRef(rows)
+  const [route, setRoute] = useState(loadRoute)
+  const routeRef = useRef(route)
+  const routeOk = routePattern.test(route)
+  const [scanning, setScanning] = useState(false)
+  const [status, setStatus] = useState('')
+  const [flash, setFlash] = useState<Flash>('')
+  const [last, setLast] = useState<TestRow | null>(null)
+  const [selected, setSelected] = useState<string[]>([])
+  const [syncing, setSyncing] = useState(false)
+  const [syncStatus, setSyncStatus] = useState('')
+  const pending = rows.filter(row => !row.synced).length
+  const syncedCount = rows.length - pending
+
+  function stopCamera() {
+    loopId.current += 1
+    streamRef.current?.getTracks().forEach(track => track.stop())
+    streamRef.current = null
+    if (videoRef.current) videoRef.current.srcObject = null
+    setScanning(false)
+  }
 
   useEffect(() => {
-    const video = videoRef.current
-    const cleanup = () => {
-      epoch.current += 1
-      busy.current = false
-      streamRef.current?.getTracks().forEach(track => track.stop())
-      streamRef.current = null
-      if (video) video.srcObject = null
-      releaseWorker(workerRef.current)
-      workerRef.current = null
-    }
-    const onHidden = () => {
-      if (!document.hidden) return
-      cleanup()
-      setPhase('off')
-      setResult(null)
-      setStatus('ปิดกล้องแล้วเมื่อออกจากหน้า กดเปิดกล้องเพื่อเริ่มใหม่')
-    }
+    const onHidden = () => { if (document.hidden) stopCamera() }
     document.addEventListener('visibilitychange', onHidden)
     return () => {
       document.removeEventListener('visibilitychange', onHidden)
-      cleanup()
+      stopCamera()
+      releaseWorker(workerRef.current)
+      workerRef.current = null
     }
   }, [])
-
-  useEffect(() => () => {
-    if (audioRef.current) void audioRef.current.close().catch(() => undefined)
-    audioRef.current = null
-  }, [])
-
-  function armSound() {
-    try {
-      const audio = audioRef.current ?? new AudioContext()
-      audioRef.current = audio
-      if (audio.state === 'suspended') void audio.resume().catch(() => undefined)
-    } catch { /* Sound is optional on devices that block audio. */ }
-  }
-
-  async function beep() {
-    try { navigator.vibrate?.(90) } catch { /* Vibration is optional. */ }
-    try {
-      const audio = audioRef.current
-      if (!audio) return
-      if (audio.state !== 'running') await audio.resume()
-      if (audio.state !== 'running') return
-      const tone = audio.createOscillator()
-      const volume = audio.createGain()
-      tone.type = 'square'
-      tone.frequency.value = 1300
-      volume.gain.setValueAtTime(0.35, audio.currentTime)
-      volume.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.16)
-      tone.connect(volume).connect(audio.destination)
-      tone.onended = () => { tone.disconnect(); volume.disconnect() }
-      tone.start()
-      tone.stop(audio.currentTime + 0.17)
-    } catch { /* Do not discard a successful scan if sound fails. */ }
-  }
-
-  function changeRoute(value: string) {
-    const next = cleanRoute(value).slice(0, 20)
-    setRoute(next)
-    try { if (routePattern.test(next)) localStorage.setItem(routeKey, next) } catch { /* Route memory is optional. */ }
-  }
-
-  function deleteRow(row: TestRow) {
-    if (syncBusy.current) return
-    const message = row.synced
-      ? `ลบ ${row.partNo} | ${row.dealerCode} ออกจากรายการในเครื่องนี้?\nแถวในชีตจะยังอยู่`
-      : `ลบ ${row.partNo} | ${row.dealerCode} ออกจากคิว?\nรายการนี้จะไม่ถูกส่งไปชีต`
-    if (!window.confirm(message)) return
-    try { saveRows(rowsRef.current.filter(item => item.id !== row.id)) }
-    catch { setSyncStatus('ลบไม่สำเร็จ กรุณาลองใหม่') }
-  }
 
   function saveRows(next: TestRow[]) {
     localStorage.setItem(queueKey, JSON.stringify(next))
     rowsRef.current = next
     setRows(next)
+  }
+
+  function changeRoute(value: string) {
+    const next = cleanRoute(value).slice(0, 20)
+    setRoute(next)
+    routeRef.current = next
+    try { if (routePattern.test(next)) localStorage.setItem(routeKey, next) } catch { /* optional */ }
+  }
+
+  function signal(kind: Flash) {
+    setFlash(kind)
+    window.setTimeout(() => setFlash(''), 700)
+    try { navigator.vibrate?.(kind === 'ok' ? 120 : [60, 60, 60]) } catch { /* optional */ }
+    if (kind !== 'ok') return
+    const audio = beepRef.current
+    if (audio) { audio.currentTime = 0; void audio.play().catch(() => undefined) }
+  }
+
+  async function getWorker() {
+    if (workerRef.current) return workerRef.current
+    const { createWorker, PSM } = await import('tesseract.js')
+    const worker = await createWorker('eng')
+    await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
+    workerRef.current = worker
+    return worker
+  }
+
+  async function readLabel(worker: Worker, label: HTMLCanvasElement, active: () => boolean): Promise<Reading | null> {
+    const dealer = await readDealerField(worker, label, active)
+    if (!dealer || !active()) return null
+    const part = await readOcrField(worker, stickerRegion(label, [0.025, 0.35, 0.43, 0.54], 460), parsePart, active)
+    if (!part || !active()) return null
+    return { dealerCode: dealer.value, partNo: part.value, ocrText: '', conflict: dealer.conflict || part.conflict }
+  }
+
+  // Continuous scan: find a label each frame, OCR it, save once, then wait for the next label.
+  async function runLoop(id: number) {
+    const active = () => id === loopId.current
+    const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms))
+    let armed = true, emptyFrames = 0, lastKey = '', lastOcrAt = 0
+    setStatus('กำลังโหลดตัวอ่าน…')
+    let worker: Worker
+    try { worker = await getWorker() } catch {
+      if (active()) { setStatus('โหลดตัวอ่านไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วเปิดกล้องใหม่'); stopCamera() }
+      return
+    }
+    while (active()) {
+      await sleep(180)
+      const video = videoRef.current, guide = guideRef.current
+      if (!active() || !video || !guide || video.readyState < 2) continue
+      let label: HTMLCanvasElement | null = null
+      try { label = findPhotoLabel(cropLabel(video, guide)) } catch { label = null }
+      if (!label) {
+        if (++emptyFrames >= 3) armed = true
+        setStatus(armed ? 'เล็งฉลากให้อยู่ในกรอบ' : 'เลื่อนไปฉลากถัดไป')
+        continue
+      }
+      emptyFrames = 0
+      // Same label still in view: only re-read occasionally to catch a different label.
+      if (!armed && Date.now() - lastOcrAt < 1500) continue
+      setStatus('กำลังอ่าน…')
+      lastOcrAt = Date.now()
+      let reading: Reading | null
+      try { reading = await readLabel(worker, label, active) } catch { reading = null }
+      if (!active()) return
+      if (!reading || reading.conflict || !reading.dealerCode || !reading.partNo) continue
+      const key = `${reading.partNo}|${reading.dealerCode}`
+      if (!armed && key === lastKey) continue
+      const row: TestRow = { id: crypto.randomUUID(), dealerCode: reading.dealerCode, partNo: reading.partNo,
+        scannedAt: new Date().toISOString(), synced: false, route: routeRef.current }
+      try { saveRows([...rowsRef.current, row]) } catch { setStatus('บันทึกในเครื่องไม่ได้'); continue }
+      armed = false
+      lastKey = key
+      setLast(row)
+      signal('ok')
+    }
+  }
+
+  async function openCamera() {
+    if (streamRef.current || !routeOk) return
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) { setStatus('ต้องเปิดผ่าน HTTPS'); return }
+    // Unlock sound during this tap.
+    if (!beepRef.current) beepRef.current = new Audio(makeBeepUri())
+    const audio = beepRef.current
+    audio.volume = 0
+    void audio.play().then(() => { audio.pause(); audio.currentTime = 0; audio.volume = 1 }).catch(() => { audio.volume = 1 })
+    const id = ++loopId.current
+    setStatus('กำลังเปิดกล้อง…')
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: cameraWidth }, height: { ideal: cameraHeight } },
+      })
+      const video = videoRef.current
+      if (id !== loopId.current || !video) { stream.getTracks().forEach(track => track.stop()); return }
+      streamRef.current = stream
+      video.srcObject = stream
+      setScanning(true)
+      await video.play()
+      void runLoop(id)
+    } catch (error) {
+      if (id !== loopId.current) return
+      stopCamera()
+      setStatus(cameraError(error))
+    }
+  }
+
+  function toggle(id: string) {
+    setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id])
+  }
+
+  function deleteSelected() {
+    if (syncBusy.current || !selected.length) return
+    const chosen = new Set(selected)
+    const unsent = rowsRef.current.filter(row => chosen.has(row.id) && !row.synced).length
+    const warn = unsent ? `\nมี ${unsent} รายการที่ยังไม่ได้ส่ง จะไม่ถูกส่งไปชีต` : ''
+    if (!window.confirm(`ลบ ${chosen.size} รายการที่เลือก?${warn}`)) return
+    saveRows(rowsRef.current.filter(row => !chosen.has(row.id)))
+    setSelected([])
+  }
+
+  function clearSynced() {
+    if (syncBusy.current || !syncedCount) return
+    if (!window.confirm(`ล้าง ${syncedCount} รายการที่ส่งแล้วออกจากเครื่องนี้? (ข้อมูลในชีตยังอยู่)`)) return
+    const keep = rowsRef.current.filter(row => !row.synced)
+    saveRows(keep)
+    setSelected(current => current.filter(id => keep.some(row => row.id === id)))
   }
 
   async function syncRows() {
@@ -364,296 +444,87 @@ export default function LoadingScanner({ onBack }: { onBack: () => void }) {
     if (!batch.length) return
     syncBusy.current = true
     setSyncing(true)
-    setSyncStatus('กำลังส่งไป Google Sheets…')
+    setSyncStatus('กำลังส่ง… (ครั้งแรกอาจใช้เวลาเกือบ 1 นาที)')
     try {
-      const response = await fetch(`${apiBase}/api/loading-ocr-sync`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rows: batch.map(({ id, partNo, dealerCode, scannedAt, route }) => ({ id, partNo, dealerCode, scannedAt, route: route ?? '' })) }),
-        signal: AbortSignal.timeout(60000),
-      })
-      if (response.status === 403) throw new Error('API ไม่อนุญาต URL ของแอปนี้')
-      if (!response.ok) throw new Error(`ส่งไม่สำเร็จ (${response.status})`)
-      const data: { acceptedIds?: unknown } = await response.json()
+      let response: Response
+      try {
+        response = await fetch(`${apiBase}/api/loading-ocr-sync`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rows: batch.map(({ id, partNo, dealerCode, scannedAt, route }) => ({ id, partNo, dealerCode, scannedAt, route: route ?? '' })) }),
+          signal: AbortSignal.timeout(90000),
+        })
+      } catch {
+        throw new Error('เชื่อมต่อ API ไม่ได้ (ตรวจ VITE_SCANEX_API_URL และ SCANEX_ORIGIN)')
+      }
+      const data: { acceptedIds?: unknown; error?: unknown; detail?: unknown } = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        const code = typeof data.detail === 'string' && data.detail ? data.detail : typeof data.error === 'string' ? data.error : ''
+        const base = code.split(':')[0]
+        if (response.status === 409) throw new Error('รายการซ้ำกับในชีตแต่ข้อมูลไม่ตรงกัน')
+        throw new Error(`${syncErrors[base] ?? 'ส่งไม่สำเร็จ'} [${response.status}${code ? ' ' + code : ''}]`)
+      }
       if (!Array.isArray(data.acceptedIds)) throw new Error('API ไม่ยืนยันรายการ')
       const ids = new Set(data.acceptedIds)
-      const confirmed = batch.filter(row => ids.has(row.id))
-      if (!confirmed.length) throw new Error('ไม่มีรายการที่ได้รับการยืนยัน')
-      const accepted = new Set(confirmed.map(row => row.id))
-      const next = rowsRef.current.map(row => accepted.has(row.id) ? { ...row, synced: true } : row)
+      const next = rowsRef.current.map(row => ids.has(row.id) ? { ...row, synced: true } : row)
       saveRows(next)
-      setSyncStatus(`ส่งแล้ว ${confirmed.length} รายการ · รอส่ง ${next.filter(row => !row.synced).length} รายการ`)
+      setSyncStatus(`ส่งแล้ว ${batch.filter(row => ids.has(row.id)).length} รายการ`)
     } catch (error) {
-      setSyncStatus(`${error instanceof Error ? error.message : 'ส่งไม่สำเร็จ'} · คิวยังอยู่ กด Sync ใหม่ได้`)
+      setSyncStatus(error instanceof Error ? error.message : 'ส่งไม่สำเร็จ')
     } finally {
       syncBusy.current = false
       setSyncing(false)
     }
   }
 
-  async function openCamera() {
-    if (busy.current || streamRef.current) return
-    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-      setStatus('เปิดผ่าน HTTPS ของ Render บน Android Chrome เพื่อใช้กล้อง')
-      return
-    }
-    armSound()
-    const id = ++epoch.current
-    busy.current = true
-    setPhase('opening')
-    setStatus('กำลังเปิดกล้องหลัง กรุณาอนุญาตการใช้กล้อง')
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: { exact: 'environment' }, width: { ideal: cameraWidth }, height: { ideal: cameraHeight } },
-      })
-      const video = videoRef.current
-      if (id !== epoch.current || !video) {
-        stream.getTracks().forEach(track => track.stop())
-        return
-      }
-      streamRef.current = stream
-      video.srcObject = stream
-      await video.play()
-      if (id !== epoch.current) return
-      setPhase('ready')
-      setStatus('จัดฉลากขาวใบเล็กให้ครบในกรอบ แล้วกดสแกน')
-    } catch (error) {
-      if (id !== epoch.current) return
-      streamRef.current?.getTracks().forEach(track => track.stop())
-      streamRef.current = null
-      if (videoRef.current) videoRef.current.srcObject = null
-      setPhase('off')
-      setStatus(cameraError(error))
-    } finally {
-      if (id === epoch.current) busy.current = false
-    }
-  }
-
-  async function scan(file?: File) {
-    const video = videoRef.current
-    const guide = guideRef.current
-    if (busy.current) return
-    if (!routeOk) {
-      setStatus('ใส่ชื่อ Route ก่อนสแกน')
-      return
-    }
-    const scanRoute = route
-    if (file && (file.size === 0 || file.size > 15 * 1024 * 1024)) {
-      setResult(null)
-      setStatus('เลือกรูปภาพขนาดไม่เกิน 15 MB')
-      return
-    }
-    if (!file && (!streamRef.current || !video || !guide)) return
-    if (!file && video && video.readyState < 2) {
-      setStatus('กล้องยังไม่พร้อม ลองกดสแกนอีกครั้ง')
-      return
-    }
-    armSound()
-    const id = ++epoch.current
-    busy.current = true
-    setResult(null)
-    setCropPreview('')
-    setPhase('reading')
-    setStatus('กำลังอ่านฉลาก…')
-    let timer: number | undefined
-    const scanProgress: { stage: 'image' | 'ocr' } = { stage: 'image' }
-    const timedOut = new Error('scan-timeout')
-    try {
-      const run = async () => {
-        const first = file ? await photoCanvas(file) : video && guide ? cropLabel(video, guide) : null
-        if (id !== epoch.current || !first) return null
-        scanProgress.stage = 'ocr'
-        setStatus('กำลังอ่าน Part No. และ Dealer Code…')
-        const { createWorker, PSM } = await import('tesseract.js')
-        if (id !== epoch.current) return null
-        let worker = workerRef.current
-        if (!worker) {
-          worker = await createWorker('eng')
-          if (id !== epoch.current) {
-            releaseWorker(worker)
-            return null
-          }
-          workerRef.current = worker
-          await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
-        }
-        if (id !== epoch.current) return null
-        const ocrWorker = worker
-        const active = () => id === epoch.current
-        // Read one image: a detected label first, then the guide/photo crop as fallback.
-        const readImage = async (image: HTMLCanvasElement): Promise<Reading | null> => {
-          const label = findPhotoLabel(image)
-          const ratio = image.width / image.height
-          const candidates = label && (!file || (ratio >= 2.6 && ratio <= 3.35)) ? [label, image] : label ? [label] : file ? [] : [image]
-          let best: Reading = { dealerCode: '', partNo: '', ocrText: '' }
-          for (const candidate of candidates) {
-            await ocrWorker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
-            if (!active()) return null
-            const dealer = await readDealerField(ocrWorker, candidate, active)
-            if (!dealer || !active()) return null
-            const part = await readOcrField(ocrWorker, stickerRegion(candidate, candidate === image ? [0.052, 0.389, 0.405, 0.556] : [0.025, 0.35, 0.43, 0.54], 460), parsePart, active)
-            if (!part || !active()) return null
-            const reading: Reading = { dealerCode: dealer.value, partNo: part.value,
-              ocrText: `Dealer: ${dealer.raw}\nPart: ${part.raw}`.slice(0, 500), conflict: dealer.conflict || part.conflict }
-            if (reading.conflict) return reading
-            if (reading.dealerCode && reading.partNo) return reading
-            if (!best.ocrText || reading.dealerCode || reading.partNo) best = reading
-          }
-          return best
-        }
-        if (file) return await readImage(first)
-        // Camera: detect the label on each frame (fast), run OCR only on frames where a label is found.
-        const readLabel = async (candidate: HTMLCanvasElement, isGuide: boolean): Promise<Reading | null> => {
-          await ocrWorker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
-          if (!active()) return null
-          const dealer = await readDealerField(ocrWorker, candidate, active)
-          if (!dealer || !active()) return null
-          const part = await readOcrField(ocrWorker, stickerRegion(candidate, isGuide ? [0.052, 0.389, 0.405, 0.556] : [0.025, 0.35, 0.43, 0.54], 460), parsePart, active)
-          if (!part || !active()) return null
-          return { dealerCode: dealer.value, partNo: part.value,
-            ocrText: `Dealer: ${dealer.raw}\nPart: ${part.raw}`.slice(0, 500), conflict: dealer.conflict || part.conflict }
-        }
-        let best: Reading = { dealerCode: '', partNo: '', ocrText: '' }
-        let ocrRuns = 0
-        let latest = first
-        for (let frame = 1; frame <= cameraFrames && ocrRuns < cameraOcrRuns; frame++) {
-          if (frame > 1) {
-            await new Promise(resolve => window.setTimeout(resolve, 150))
-            if (!active() || !video || !guide || !streamRef.current) return best.ocrText ? best : null
-            latest = cropLabel(video, guide)
-          }
-          const label = findPhotoLabel(latest)
-          if (!label) {
-            setStatus(`กำลังหาฉลากในกรอบ… (${frame}/${cameraFrames})`)
-            continue
-          }
-          ocrRuns++
-          setCropPreview(label.toDataURL('image/jpeg', 0.7))
-          setStatus(`พบฉลาก กำลังอ่าน… (${ocrRuns}/${cameraOcrRuns})`)
-          const reading = await readLabel(label, false)
-          if (!reading || !active()) return null
-          if (!reading.conflict && reading.dealerCode && reading.partNo) return reading
-          if (!best.ocrText || reading.conflict || reading.dealerCode || reading.partNo) best = reading
-        }
-        if (ocrRuns === 0) {
-          // No label edge found in any frame: fall back to the fixed guide position once.
-          setCropPreview(latest.toDataURL('image/jpeg', 0.7))
-          setStatus('ไม่พบขอบฉลาก กำลังอ่านจากกรอบเล็งแทน…')
-          const reading = await readLabel(latest, true)
-          if (!reading || !active()) return null
-          return reading
-        }
-        return best
-      }
-      const reading = await Promise.race([run(), new Promise<never>((_, reject) => {
-        timer = window.setTimeout(() => reject(timedOut), file ? 45000 : 70000)
-      })])
-      if (id !== epoch.current || !reading) return
-      setResult(reading)
-      if (reading.conflict) {
-        setStatus('ผล OCR สองรอบไม่ตรงกัน ยังไม่บันทึก กรุณาเทียบกับฉลากแล้วถ่ายใหม่')
-        return
-      }
-      if (!reading.dealerCode || !reading.partNo) {
-        setStatus('ลองแล้วยังอ่านไม่ครบ ยังไม่บันทึก ขยับกล้องให้ฉลากใหญ่ขึ้นในกรอบ หลบแสงสะท้อน แล้วกดสแกนอีกครั้ง')
-        return
-      }
-      const row: TestRow = { id: crypto.randomUUID(), dealerCode: reading.dealerCode, partNo: reading.partNo,
-        scannedAt: new Date().toISOString(), synced: false, route: scanRoute }
-      try { saveRows([...rowsRef.current, row]) }
-      catch { setStatus('บันทึกคิวในเครื่องไม่ได้ กรุณาลองใหม่'); return }
-      setStatus(`สแกนสำเร็จ (Route ${scanRoute}) พร้อมสแกนใบถัดไป`)
-      void beep()
-    } catch (error) {
-      if (id !== epoch.current) return
-      if (scanProgress.stage === 'ocr' || error === timedOut) {
-        releaseWorker(workerRef.current)
-        workerRef.current = null
-      }
-      setStatus(error === timedOut
-        ? 'อ่านข้อมูลนานเกินไป ตรวจอินเทอร์เน็ตแล้วลองสแกนใหม่'
-        : scanProgress.stage === 'image'
-          ? 'เปิดรูปไม่ได้ ลองเลือก JPG, PNG หรือ WebP'
-          : 'OCR unavailable. Check your connection and try again.')
-    } finally {
-      window.clearTimeout(timer)
-      if (id === epoch.current) {
-        epoch.current += 1
-        busy.current = false
-        setPhase(streamRef.current ? 'ready' : 'off')
-      }
-    }
-  }
+  const flashStyle = flash === 'ok'
+    ? { background: 'rgba(22,163,74,.55)', color: '#fff' }
+    : { background: 'rgba(0,0,0,0)', color: 'transparent' }
 
   return (
     <main className="scanex-loading" lang="th">
-      <button type="button" className="scanex-loading__back" onClick={onBack}>กลับหน้าหลัก / ปิดกล้อง</button>
+      <button type="button" className="scanex-loading__back" onClick={() => { stopCamera(); onBack() }}>กลับหน้าหลัก</button>
       <h1>Loading Scan</h1>
       <label style={{ display: 'block', margin: '12px 0' }}>
         <span style={{ display: 'block', fontWeight: 700, marginBottom: 6 }}>Route</span>
         <input value={route} placeholder="เช่น C31" maxLength={20} autoCapitalize="characters" autoComplete="off"
-          disabled={phase === 'reading'}
           onChange={(event: { currentTarget: HTMLInputElement }) => changeRoute(event.currentTarget.value)}
           style={{ width: '100%', boxSizing: 'border-box', minHeight: 48, padding: '8px 12px', borderRadius: 10, border: `2px solid ${routeOk ? '#45c8ec' : '#e0a33a'}`, fontSize: '1.2rem', fontWeight: 700 }} />
-        {!routeOk && <small style={{ color: '#f3c46b' }}>ใส่ชื่อ Route ก่อนสแกน (ตัวอักษร/ตัวเลข เช่น C31, CN2)</small>}
       </label>
-      <p>ทดสอบ Part No. / Dealer Code: เลือกรูปปกติได้ ไม่ต้องครอป ให้เห็นฉลากขาวแนวนอนใบเดียวชัดๆ</p>
-      <div className="scanex-loading__stage" hidden={phase === 'off' || (phase === 'reading' && !streamRef.current)}>
-        <video ref={videoRef} autoPlay muted playsInline aria-label="ภาพจากกล้องหลัง" />
-        <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '3 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box' }} aria-hidden="true" />
+      <div className="scanex-loading__stage" hidden={!scanning}>
+        <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
+        <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '3 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : undefined }} aria-hidden="true" />
+        <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>✓</div>
       </div>
-      <p className="scanex-loading__status" role="status">{status}</p>
-      {cropPreview && <figure style={{ margin: '0 0 12px' }}>
-        <figcaption style={{ fontSize: '.8rem', color: '#b6c8df', marginBottom: 4 }}>ภาพที่ระบบครอปไปอ่าน</figcaption>
-        <img src={cropPreview} alt="ภาพฉลากที่ระบบครอปอัตโนมัติ" style={{ display: 'block', width: '100%', maxWidth: 360, borderRadius: 8 }} />
-      </figure>}
-      {phase === 'off'
-        ? <button type="button" onClick={() => void openCamera()}>เปิดกล้องหลัง</button>
-        : <button type="button" disabled={phase !== 'ready' || !routeOk} onClick={() => void scan()}>{phase === 'reading' ? 'กำลังอ่าน…' : result ? 'สแกนใหม่' : 'สแกนฉลาก'}</button>}
-      <input
-        ref={photoInputRef}
-        type="file"
-        accept="image/jpeg,image/png,image/webp"
-        hidden
-        onChange={(event: { currentTarget: HTMLInputElement }) => {
-          const input = event.currentTarget
-          const file = input.files?.[0]
-          input.value = ''
-          if (file) void scan(file)
-        }}
-      />
-      <button
-        type="button"
-        disabled={phase === 'opening' || phase === 'reading' || !routeOk}
-        onClick={() => photoInputRef.current?.click()}
-      >เลือกรูปฉลากจากแกลเลอรี</button>
-      {result && <dl className="scanex-loading__result">
-        <dt>Part No.</dt><dd>{result.partNo || '-'}</dd>
-        <dt>Dealer Code จาก OCR</dt><dd>{result.dealerCode || 'ยังยืนยันไม่ได้'}</dd>
-      </dl>}
-      <section aria-label="OCR test results">
-        <h2>OCR test ({rows.length})</h2>
-          <p>รอส่ง {pending} รายการ</p>
-          {!apiBase && <p>ยังไม่ได้ตั้งค่า VITE_SCANEX_API_URL</p>}
-          <button type="button" disabled={!apiBase || !pending || syncing}
-            onClick={() => void syncRows()}>{syncing ? 'กำลังส่ง…' : 'Sync'}</button>
-          <p role="status">{syncStatus}</p>
-        <ol style={{ paddingInlineStart: 24, overflowWrap: 'anywhere' }}>
-          {rows.map(row => <li key={row.id} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-            <span style={{ flex: 1, minWidth: 0 }}>{row.route || 'ไม่ระบุ Route'} | {row.partNo} | {row.dealerCode} | {row.synced ? 'ส่งแล้ว' : 'รอส่ง'}</span>
-            <button type="button" disabled={syncing} onClick={() => deleteRow(row)}
-              style={{ width: 'auto', minHeight: 36, padding: '4px 12px', background: '#5a1f2b', color: '#ffd9df', borderColor: '#a8475a' }}>ลบ</button>
+      <p className="scanex-loading__status" role="status" aria-live="polite">{status}</p>
+      {scanning
+        ? <button type="button" onClick={stopCamera}>หยุดสแกน</button>
+        : <button type="button" disabled={!routeOk} onClick={() => void openCamera()}>{routeOk ? 'เริ่มสแกน' : 'ใส่ Route ก่อน'}</button>}
+      {last && <p style={{ fontWeight: 700, fontSize: '1.1rem', margin: '12px 0' }}>ล่าสุด: {last.route} | {last.partNo} | {last.dealerCode}</p>}
+
+      <section aria-label="รายการที่สแกน" style={{ marginTop: 16 }}>
+        <h2>รายการ ({rows.length}) · รอส่ง {pending}</h2>
+        {!apiBase && <p>ยังไม่ได้ตั้งค่า VITE_SCANEX_API_URL</p>}
+        <button type="button" disabled={!apiBase || !pending || syncing} onClick={() => void syncRows()}>{syncing ? 'กำลังส่ง…' : `Sync (${pending})`}</button>
+        {syncStatus && <p role="status">{syncStatus}</p>}
+        <div style={{ display: 'flex', gap: 8, margin: '10px 0', flexWrap: 'wrap' }}>
+          <button type="button" style={{ flex: 1, minWidth: 130 }} disabled={!rows.length || syncing}
+            onClick={() => setSelected(selected.length === rows.length ? [] : rows.map(row => row.id))}>
+            {selected.length === rows.length && rows.length ? 'ยกเลิกเลือก' : 'เลือกทั้งหมด'}</button>
+          <button type="button" style={{ flex: 1, minWidth: 130, background: '#5a1f2b', color: '#ffd9df', borderColor: '#a8475a' }}
+            disabled={!selected.length || syncing} onClick={deleteSelected}>ลบที่เลือก ({selected.length})</button>
+          <button type="button" style={{ flex: 1, minWidth: 130, background: '#3b2f12', color: '#ffe8b0', borderColor: '#a8873a' }}
+            disabled={!syncedCount || syncing} onClick={clearSynced}>ล้างที่ส่งแล้ว ({syncedCount})</button>
+        </div>
+        <ol style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+          {[...rows].reverse().map(row => <li key={row.id}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 4px', borderBottom: '1px solid #24405e', overflowWrap: 'anywhere' }}>
+              <input type="checkbox" checked={selected.includes(row.id)} onChange={() => toggle(row.id)} style={{ width: 22, height: 22, flex: 'none' }} />
+              <span style={{ flex: 1 }}>{row.route || '-'} | {row.partNo} | {row.dealerCode}</span>
+              <span style={{ fontSize: '.8rem', color: row.synced ? '#6ee7a8' : '#f3c46b' }}>{row.synced ? 'ส่งแล้ว' : 'รอส่ง'}</span>
+            </label>
           </li>)}
         </ol>
       </section>
-      {result?.ocrText !== undefined && (!result.dealerCode || !result.partNo) && (
-        <details open>
-          <summary>OCR</summary>
-          <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-            {result.ocrText || '(no text detected)'}
-          </p>
-        </details>
-      )}
-      <p className="scanex-loading__note">ทดสอบบันทึก Part No. และ Dealer Code เท่านั้น ไม่ส่งภาพและยังไม่ตรวจร้านกับแผนเที่ยว</p>
     </main>
   )
 }

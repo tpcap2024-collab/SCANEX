@@ -3,7 +3,7 @@ import type { Worker } from 'tesseract.js'
 import './LoadingScanner.css'
 import { apiBase, queueKey } from '../session'
 import { playSound, unlockSounds, type Sound } from '../sound'
-import { bangkokDate, confirmTrip, fetchTrip, groupByDealer, thaiDate, thaiTime, tripErrors, type TripInfo, type TripItem } from '../trip'
+import { bangkokDate, confirmTrip, countParts, fetchTrip, groupByDealer, thaiDate, thaiTime, tripErrors, type TripInfo, type TripItem } from '../trip'
 type Reading = { dealerCode: string; partNo: string; ocrText: string; conflict?: boolean }
 type TestRow = { id: string; dealerCode: string; partNo: string; scannedAt: string; synced: boolean; route?: string; stickerNo?: string; locked?: boolean }
 function loadRows(): TestRow[] {
@@ -553,7 +553,6 @@ function cameraError(error: unknown) {
   }
   return 'เปิดกล้องไม่สำเร็จ กรุณาลองอีกครั้ง'
 }
-
 const syncErrors: Record<string, string> = {
   origin_not_allowed: 'API ไม่อนุญาต URL ของแอปนี้ (ตรวจ SCANEX_ORIGIN)',
   invalid_rows: 'ข้อมูลบางรายการไม่ถูกต้อง',
@@ -562,13 +561,11 @@ const syncErrors: Record<string, string> = {
   busy_retry: 'ระบบไม่ว่าง ลองใหม่อีกครั้ง',
   user_inactive: 'บัญชีถูกปิดใช้งาน',
 }
-
 type Flash = '' | Sound
 // Same Dealer + Part No. read again within this time is the same label still in view.
 const sameLabelHoldMs = 4000
 type Stage = 'idle' | 'syncing' | 'review' | 'saving'
 type SyncResult = { ok: boolean; sent: number; locked: number; expired?: boolean; message: string }
-
 export default function LoadingScanner({ route, token, onBack, onSessionExpired }: { route: string; token: string; onBack: () => void; onSessionExpired: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const guideRef = useRef<HTMLDivElement>(null)
@@ -596,7 +593,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   const [message, setMessage] = useState('')
   const [torchAvailable, setTorchAvailable] = useState(false)
   const [torchOn, setTorchOn] = useState(false)
-
   const isThisTrip = (row: TestRow) => row.route === route && bangkokDate(row.scannedAt) === tripDate
   const tripRows = rows.filter(isThisTrip)
   const groups = groupByDealer(tripRows)
@@ -604,14 +600,12 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   const tripPending = tripRows.filter(row => !row.synced).length
   const otherPending = pending - tripPending
   const busy = stage !== 'idle'
-
   function answerRepeat(count: boolean) {
     const resolve = repeatAnswer.current
     repeatAnswer.current = null
     setRepeat(null)
     resolve?.(count)
   }
-
   function stopCamera() {
     loopId.current += 1
     answerRepeat(false)
@@ -622,7 +616,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     setTorchAvailable(false)
     setTorchOn(false)
   }
-
   useEffect(() => {
     const onHidden = () => { if (document.hidden) stopCamera() }
     document.addEventListener('visibilitychange', onHidden)
@@ -646,19 +639,16 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     // Runs once per page.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-
   function saveRows(next: TestRow[]) {
     localStorage.setItem(queueKey, JSON.stringify(next))
     rowsRef.current = next
     setRows(next)
   }
-
   function signal(kind: Sound) {
     setFlash(kind)
     window.setTimeout(() => setFlash(''), 700)
     playSound(kind)
   }
-
   async function getWorker() {
     if (workerRef.current) return workerRef.current
     const { createWorker, PSM } = await import('tesseract.js')
@@ -667,7 +657,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     workerRef.current = worker
     return worker
   }
-
   // Read one straightened label two ways: fixed boxes, and boxes anchored on the printed Dealer box.
   // Each field must agree when both ways read it; a disagreement is a conflict (not saved).
   async function readLabel(worker: Worker, label: HTMLCanvasElement, active: () => boolean, withAnchor = true): Promise<Reading | null> {
@@ -693,7 +682,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       conflict: dealer.conflict || part.conflict || conflictA || disagree(dealer.value, dealerA) || disagree(part.value, partA),
     }
   }
-
   // Read Dealer (inside its printed box) and Part No. (same row, left of the box).
   async function readAnchors(worker: Worker, anchors: AnchorRead[], active: () => boolean) {
     let fallback: { reading: Reading; anchor: AnchorRead } | null = null
@@ -708,7 +696,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     }
     return fallback
   }
-
   // Try each label candidate; stop at the first complete reading without conflict.
   async function readLabels(worker: Worker, labels: HTMLCanvasElement[], active: () => boolean, withAnchor = true) {
     let fallback: { reading: Reading; label: HTMLCanvasElement } | null = null
@@ -720,7 +707,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     }
     return fallback
   }
-
   // Continuous scan: find label -> OCR Dealer + Part No. -> ask if already scanned in this trip -> save.
   async function runLoop(id: number) {
     const active = () => id === loopId.current
@@ -813,7 +799,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       signal('ok')
     }
   }
-
   async function startCamera() {
     if (streamRef.current || !route || locked || busy) return
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) { setStatus('ต้องเปิดผ่าน HTTPS'); return }
@@ -848,7 +833,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       setStatus(cameraError(error))
     }
   }
-
   async function toggleTorch() {
     const track = streamRef.current?.getVideoTracks()[0]
     if (!track) return
@@ -858,11 +842,9 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       setTorchOn(next)
     } catch { setTorchAvailable(false) }
   }
-
   function toggle(id: string) {
     setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id])
   }
-
   // Only rows not yet sent can be deleted here: sent rows are in the sheet.
   function deleteSelected() {
     if (syncBusy.current || !selected.length) return
@@ -871,7 +853,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     saveRows(rowsRef.current.filter(row => !(chosen.has(row.id) && !row.synced)))
     setSelected([])
   }
-
   // Send one batch (max 100) of unsent rows.
   async function syncBatch(): Promise<SyncResult> {
     const batch = rowsRef.current.filter(row => !row.synced).slice(0, 100)
@@ -899,7 +880,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     saveRows(rowsRef.current.map(row => ids.has(row.id) ? { ...row, synced: true, locked: undefined } : lockedIds.has(row.id) ? { ...row, locked: true } : row))
     return { ok: true, sent: batch.filter(row => ids.has(row.id)).length, locked: lockedIds.size, message: '' }
   }
-
   // Send everything pending, batch by batch, until nothing more can be sent.
   async function syncAll(): Promise<SyncResult> {
     if (!apiBase) return { ok: false, sent: 0, locked: 0, message: 'ยังไม่ได้ตั้งค่า VITE_SCANEX_API_URL' }
@@ -917,7 +897,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       return { ok: true, sent, locked: lockedCount, message: '' }
     } finally { syncBusy.current = false }
   }
-
   // ยืนยันขึ้นอะไหล่ครบ: send pending rows, show the sheet's count per dealer, then lock the trip.
   async function startConfirm() {
     if (busy || locked) return
@@ -940,7 +919,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     setReview(result.trip.items)
     setStage('review')
   }
-
   async function finishConfirm() {
     if (stage !== 'review' || !review) return
     setStage('saving')
@@ -960,7 +938,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     setMessage('')
     signal('ok')
   }
-
   const flashStyle = flash === 'ok'
     ? { background: 'rgba(22,163,74,.55)', color: '#fff' }
     : flash === 'dup'
@@ -970,7 +947,10 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         : { background: 'rgba(0,0,0,0)', color: 'transparent' }
   const reviewGroups = review ? groupByDealer(review) : []
   const byOthers = trip && review ? review.length - review.filter(item => tripRows.some(row => row.synced && row.dealerCode === item.dealerCode && row.partNo === item.partNo && row.scannedAt === item.scannedAt)).length : 0
-
+  // Confirmed trip: show the sheet (all phones), not only this phone's rows.
+  const sheetGroups = locked && trip ? groupByDealer(trip.items) : []
+  const shownCount = locked && trip ? trip.items.length : tripRows.length
+  const shownDealers = locked ? sheetGroups.length : groups.length
   return (
     <main className="scanex-loading scanex-load" lang="th">
       {/* Pinned top: back, title, Route + date, camera, status and scan buttons. */}
@@ -981,7 +961,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
           <span className="scanex-chip">{route} · {thaiDate(tripDate)}</span>
         </header>
         {locked
-          ? <p className="scanex-load__locked" role="status">✓ ยืนยันขึ้นอะไหล่ครบแล้ว{trip?.confirmedBy ? ` · ${trip.confirmedBy}` : ''}{trip?.confirmedAt ? ` · ${thaiTime(trip.confirmedAt)}` : ''}<br /><small>เที่ยวนี้ถูกล็อก หากต้องแก้ไขให้หัวหน้าปลดล็อกในชีต TRIPS</small></p>
+          ? <p className="scanex-load__locked" role="status">✓ ยืนยันแล้ว{trip?.confirmedBy ? ` · ${trip.confirmedBy}` : ''}{trip?.confirmedAt ? ` · ${thaiTime(trip.confirmedAt)}` : ''}<br /><small>แก้ไขได้เมื่อหัวหน้าปลดล็อก</small></p>
           : <>
             <div className="scanex-loading__stage" hidden={!scanning}>
               <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
@@ -1005,12 +985,11 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
               : <button type="button" disabled={busy} onClick={() => void startCamera()}>เริ่มสแกน</button>}
           </>}
       </div>
-
       {/* Scrolling middle: summary and this trip's items grouped by dealer. */}
       <section className="scanex-load__body" aria-label="รายการของเที่ยวนี้">
         <div className="scanex-load__sum" aria-live="polite">
-          <div><b>{tripRows.length}</b><span>ชิ้นที่ขึ้น</span></div>
-          <div><b>{groups.length}</b><span>ร้าน</span></div>
+          <div><b>{shownCount}</b><span>ชิ้นที่ขึ้น</span></div>
+          <div><b>{shownDealers}</b><span>ร้าน</span></div>
           <div className={tripPending ? 'is-wait' : ''}><b>{tripPending}</b><span>รอส่งข้อมูล</span></div>
         </div>
         <div className="scanex-load__listhead">
@@ -1021,39 +1000,46 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         {editing && <div className="scanex-load__row">
           <button type="button" className="scanex-load__danger" disabled={!selected.length} onClick={deleteSelected}>ลบที่เลือก ({selected.length})</button>
         </div>}
-        {!tripRows.length && <p className="scanex-load__empty">ยังไม่มีรายการในเครื่องนี้</p>}
-        {groups.map(group => <details key={group.dealerCode} className="scanex-group" open>
-          <summary><span>{group.dealerCode}</span><span>{group.items.length} ชิ้น</span></summary>
-          <ul>
-            {[...group.items].reverse().map(row => <li key={row.id}>
-              {editing && !row.synced && <input type="checkbox" checked={selected.includes(row.id)} onChange={() => toggle(row.id)} aria-label={`เลือก ${row.partNo}`} />}
-              <span className="scanex-group__part">{row.partNo}</span>
-              <span className="scanex-group__time">{thaiTime(row.scannedAt)}</span>
-              <span className={row.synced ? 'scanex-tag is-ok' : row.locked ? 'scanex-tag is-bad' : 'scanex-tag is-wait'}>{row.synced ? 'ส่งแล้ว' : row.locked ? 'ถูกล็อก' : 'รอส่ง'}</span>
-            </li>)}
-          </ul>
-        </details>)}
-        {otherPending > 0 && <p className="scanex-load__note">มีรายการรอส่งจาก Route/วันอื่น {otherPending} รายการ ระบบจะส่งให้พร้อมกันตอนยืนยัน</p>}
-      </section>
-
-      {/* Pinned bottom: confirm. */}
-      <footer className="scanex-load__foot">
-        {message && <p className="scanex-load__msg" role="alert">{message}</p>}
         {locked
-          ? <p className="scanex-load__done">✓ เที่ยวนี้ยืนยันแล้ว {trip?.items.length ?? 0} ชิ้น</p>
-          : <button type="button" className="scanex-load__confirm" disabled={busy || (!tripRows.length && !pending)} onClick={() => void startConfirm()}>
-              {stage === 'syncing' ? 'กำลังส่งข้อมูล…' : stage === 'saving' ? 'กำลังยืนยัน…' : 'ยืนยันขึ้นอะไหล่ครบ'}</button>}
-        {!locked && <small>ระบบจะส่งรายการที่รอส่งให้ก่อนยืนยัน</small>}
-      </footer>
-
+          ? sheetGroups.map(group => <details key={group.dealerCode} className="scanex-group">
+            <summary><span>{group.dealerCode}</span><span>{group.items.length} ชิ้น</span></summary>
+            <ul>
+              {countParts(group.items).map(part => <li key={part.partNo}>
+                <span className="scanex-group__part">{part.partNo}</span>
+                <span className="scanex-group__count">×{part.count}</span>
+              </li>)}
+            </ul>
+          </details>)
+          : <>
+            {!tripRows.length && <p className="scanex-load__empty">ยังไม่มีรายการ</p>}
+            {groups.map(group => <details key={group.dealerCode} className="scanex-group" open>
+              <summary><span>{group.dealerCode}</span><span>{group.items.length} ชิ้น</span></summary>
+              <ul>
+                {[...group.items].reverse().map(row => <li key={row.id}>
+                  {editing && !row.synced && <input type="checkbox" checked={selected.includes(row.id)} onChange={() => toggle(row.id)} aria-label={`เลือก ${row.partNo}`} />}
+                  <span className="scanex-group__part">{row.partNo}</span>
+                  <span className="scanex-group__time">{thaiTime(row.scannedAt)}</span>
+                  <span className={row.synced ? 'scanex-tag is-ok' : row.locked ? 'scanex-tag is-bad' : 'scanex-tag is-wait'}>{row.synced ? 'ส่งแล้ว' : row.locked ? 'ถูกล็อก' : 'รอส่ง'}</span>
+                </li>)}
+              </ul>
+            </details>)}
+          </>}
+        {otherPending > 0 && <p className="scanex-load__note">รอส่งจาก Route/วันอื่น {otherPending} รายการ</p>}
+      </section>
+      {/* Pinned bottom: confirm (hidden once the trip is confirmed). */}
+      {(!locked || message) && <footer className="scanex-load__foot">
+        {message && <p className="scanex-load__msg" role="alert">{message}</p>}
+        {!locked && <button type="button" className="scanex-load__confirm" disabled={busy || (!tripRows.length && !pending)} onClick={() => void startConfirm()}>
+          {stage === 'syncing' ? 'กำลังส่งข้อมูล…' : stage === 'saving' ? 'กำลังยืนยัน…' : 'ยืนยันขึ้นอะไหล่ครบ'}</button>}
+      </footer>}
       {(stage === 'review' || stage === 'saving') && review && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-confirm-title">
         <div className="scanex-modal__box">
           <h2 id="scanex-confirm-title">ยืนยันขึ้นอะไหล่ครบ?</h2>
-          <p className="scanex-modal__sub">Route {route} · {thaiDate(tripDate)} · ตรวจจำนวนให้ตรงกับของบนรถ</p>
+          <p className="scanex-modal__sub">Route {route} · {thaiDate(tripDate)}</p>
           <table><tbody>
             {reviewGroups.map(group => <tr key={group.dealerCode}><td>{group.dealerCode}</td><td>{group.items.length} ชิ้น</td></tr>)}
           </tbody></table>
-          <p className="scanex-modal__total">รวม {review.length} ชิ้น · {reviewGroups.length} ร้าน{byOthers > 0 ? ` (รวมจากเครื่องอื่น ${byOthers} ชิ้น)` : ''}</p>
+          <p className="scanex-modal__total">รวม {review.length} ชิ้น · {reviewGroups.length} ร้าน{byOthers > 0 ? ` (เครื่องอื่น ${byOthers})` : ''}</p>
           {message && <p className="scanex-load__msg">{message}</p>}
           <div className="scanex-load__row">
             <button type="button" className="scanex-load__ghost" disabled={stage === 'saving'} onClick={() => { setReview(null); setStage('idle'); setMessage('') }}>กลับไปตรวจ</button>

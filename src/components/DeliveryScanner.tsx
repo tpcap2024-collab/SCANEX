@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
 import './LoadingScanner.css'
 import './DeliveryScanner.css'
+import './DealerGroup.css'
 import DealerQrScanner from './DealerQrScanner'
 import { cameraError, cameraHeight, cameraWidth, createOcrWorker, readFrame, releaseWorker, type Reading } from '../ocr'
 import { playSound, unlockSounds, type Sound } from '../sound'
@@ -399,7 +400,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
       <main className="scanex-loading scanex-load" lang="th">
         <div className="scanex-load__top">
           <header className="scanex-load__bar">
-            <button type="button" className="scanex-load__back" onClick={leaveDealer}>← ร้าน</button>
+            <button type="button" className="scanex-load__back" onClick={leaveDealer}>กลับ</button>
             <h1>ส่งร้าน {here.dealerCode}</h1>
             <span className="scanex-chip">{methodText[here.method]} · {thaiTime(here.at)}</span>
           </header>
@@ -430,8 +431,8 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
           {shopRefused.length > 0 && <p className="scanex-load__msg">ระบบไม่รับ {shopRefused.length} รายการ: {shopRefused.map(r => `${r.partNo} (${rejectText[r.rejected ?? ''] ?? r.rejected})`).join(', ')}</p>}
           <ul className="scanex-deliver__parts">
             {(d?.parts ?? []).map(p => <li key={p.partNo} className={p.have >= p.need ? 'is-done' : ''}>
-              <span className="scanex-group__part">{p.partNo}</span>
-              <span className="scanex-group__count">{p.have}/{p.need}</span>
+              <span className="scanex-group__part scanex-dg__part">{p.partNo}</span>
+              <span className="scanex-group__count scanex-dg__count">{p.have}/{p.need}</span>
               <span className={p.have >= p.need ? 'scanex-tag is-ok' : 'scanex-tag is-wait'}>{p.have >= p.need ? 'ครบ' : `เหลือ ${p.need - p.have}`}</span>
             </li>)}
           </ul>
@@ -460,7 +461,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
       <main className="scanex-loading scanex-load" lang="th">
         <div className="scanex-load__top">
           <header className="scanex-load__bar">
-            <button type="button" className="scanex-load__back" onClick={onBack}>← เมนู</button>
+            <button type="button" className="scanex-load__back" onClick={onBack}>กลับ</button>
             <h1>สแกนส่งอะไหล่</h1>
             <span className="scanex-chip">{route}{date !== today ? ` · ${thaiDate(date)}` : ''}</span>
           </header>
@@ -484,7 +485,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     <main className="scanex-loading scanex-load" lang="th">
       <div className="scanex-load__top">
         <header className="scanex-load__bar">
-          <button type="button" className="scanex-load__back" onClick={onBack}>← เมนู</button>
+          <button type="button" className="scanex-load__back" onClick={onBack}>กลับ</button>
           <h1>สแกนส่งอะไหล่</h1>
           <span className="scanex-chip">{route}</span>
         </header>
@@ -522,16 +523,19 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
         {refused.length > 0 && <p className="scanex-load__msg">ระบบไม่รับ {refused.length} รายการ</p>}
         {sortedDealers.map(d => {
           const complete = d.need > 0 && d.have >= d.need
-          return <details key={d.dealerCode} className="scanex-group">
+          return <details key={d.dealerCode} className="scanex-group scanex-dg">
             <summary>
-              <span>{d.dealerCode}{d.name ? ` · ${d.name}` : ''}</span>
+              <span className="scanex-dg__head">
+                <span className="scanex-dg__code">{d.dealerCode}</span>
+                {d.name && <span className="scanex-dg__name">{d.name}</span>}
+              </span>
               <span className={complete ? 'scanex-tag is-ok' : 'scanex-tag is-wait'}>{complete ? '✓ ครบ' : `${d.have}/${d.need}`}</span>
             </summary>
             {(d.missing || d.lat === null) && <p className="scanex-deliver__warn">ใช้ได้เฉพาะ QR</p>}
             <ul>
               {d.parts.map(p => <li key={p.partNo}>
-                <span className="scanex-group__part">{p.partNo}</span>
-                <span className="scanex-group__count">{p.have}/{p.need}</span>
+                <span className="scanex-group__part scanex-dg__part">{p.partNo}</span>
+                <span className="scanex-group__count scanex-dg__count">{p.have}/{p.need}</span>
               </li>)}
             </ul>
           </details>

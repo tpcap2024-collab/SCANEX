@@ -3,10 +3,10 @@ import DeliveryScanner from './components/DeliveryScanner'
 import LoadingScanner from './components/LoadingScanner'
 import PartsList from './components/PartsList'
 import RouteScanner from './components/RouteScanner'
-import { deliveryPendingCount } from './delivery'
+import { deliveryPendingCount, fetchDelivery } from './delivery'
 import { apiBase, clearRoute, clearSession, loadRoute, loadSession, pendingCount, postApi, saveRoute, saveSession, type Session } from './session'
 import { unlockSounds } from './sound'
-import { thaiDate } from './trip'
+import { bangkokDate, thaiDate } from './trip'
 import './App.css'
 type View = 'home' | 'route' | 'load' | 'deliver' | 'list'
 type Points = { total: number; trips: number; recent: { tripKey: string; points: number; awardedAt: string }[] }
@@ -20,6 +20,10 @@ const loginErrors: Record<string, string> = {
 function tripLabel(tripKey: string) {
   const [day, ...rest] = tripKey.split(' ')
   return /^\d{4}-\d\d-\d\d$/.test(day) && rest.length ? `${rest.join(' ')} · ${thaiDate(day)}` : tripKey
+}
+// Big green check over a finished menu (the button is also disabled).
+function DoneMark() {
+  return <span aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', borderRadius: 18, background: 'rgba(6, 40, 22, .72)', color: '#22c55e', fontSize: '6rem', fontWeight: 900, lineHeight: 1, pointerEvents: 'none' }}>✓</span>
 }
 // Person stacking boxes onto the back of a truck.
 function LoadIcon() {
@@ -97,6 +101,19 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
   const [pointsError, setPointsError] = useState('')
   const [pending] = useState(pendingCount)
   const [deliverPending] = useState(deliveryPendingCount)
+  // Today's trip of this Route: loading confirmed / every piece delivered (from the sheet).
+  const [done, setDone] = useState({ load: false, deliver: false })
+  useEffect(() => {
+    if (!route) return
+    let alive = true
+    void fetchDelivery(session.token, route, bangkokDate()).then(result => {
+      if (!alive) return
+      if (result.status === 401) { onExpired(); return }
+      if (result.info) setDone({ load: result.info.status === 'CONFIRMED', deliver: result.info.completed })
+    })
+    return () => { alive = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route, session.token])
   useEffect(() => {
     let alive = true
     void postApi('/api/me', {}, session.token).then(({ status, data }) => {
@@ -139,11 +156,15 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
       </section>
       {locked && <p className="scanex-route__hint" role="note">สแกน QR Route ก่อนเข้าเมนู</p>}
       <nav className="scanex-menu" aria-label="เมนู">
-        <button type="button" disabled={locked} onClick={onOpenLoad}>
-          <LoadIcon /><span>สแกนขึ้นอะไหล่</span>{pending > 0 && <small>รอส่ง {pending}</small>}
+        <button type="button" disabled={locked || done.load} onClick={onOpenLoad} aria-label={done.load ? 'สแกนขึ้นอะไหล่ เสร็จแล้ว' : undefined}
+          style={done.load ? { position: 'relative', overflow: 'hidden', opacity: 1 } : undefined}>
+          <LoadIcon /><span>สแกนขึ้นอะไหล่</span>{!done.load && pending > 0 && <small>รอส่ง {pending}</small>}
+          {done.load && <DoneMark />}
         </button>
-        <button type="button" disabled={locked} onClick={onOpenDeliver}>
-          <CheckIcon /><span>สแกนส่งอะไหล่</span>{deliverPending > 0 && <small>รอส่ง {deliverPending}</small>}
+        <button type="button" disabled={locked || done.deliver} onClick={onOpenDeliver} aria-label={done.deliver ? 'สแกนส่งอะไหล่ เสร็จแล้ว' : undefined}
+          style={done.deliver ? { position: 'relative', overflow: 'hidden', opacity: 1 } : undefined}>
+          <CheckIcon /><span>สแกนส่งอะไหล่</span>{!done.deliver && deliverPending > 0 && <small>รอส่ง {deliverPending}</small>}
+          {done.deliver && <DoneMark />}
         </button>
         <button type="button" disabled={locked} onClick={onOpenList}><ListIcon /><span>รายการอะไหล่</span></button>
         <button type="button" disabled><ReportIcon /><span>รายงานความคืบหน้า</span><small className="scanex-soon">เร็ว ๆ นี้</small></button>

@@ -6,6 +6,7 @@ import RouteScanner from './components/RouteScanner'
 import { deliveryPendingCount } from './delivery'
 import { apiBase, clearRoute, clearSession, loadRoute, loadSession, pendingCount, postApi, saveRoute, saveSession, type Session } from './session'
 import { unlockSounds } from './sound'
+import { thaiDate } from './trip'
 import './App.css'
 type View = 'home' | 'route' | 'load' | 'deliver' | 'list'
 type Points = { total: number; trips: number; recent: { tripKey: string; points: number; awardedAt: string }[] }
@@ -14,6 +15,11 @@ const loginErrors: Record<string, string> = {
   locked: 'ใส่รหัสผิดหลายครั้ง กรุณารอ 15 นาทีแล้วลองใหม่',
   no_api: 'ยังไม่ได้ตั้งค่า VITE_SCANEX_API_URL',
   network: 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่',
+}
+// trip_key "2026-12-19 C02(1)" -> "C02(1) · 19 ธ.ค. 69"
+function tripLabel(tripKey: string) {
+  const [day, ...rest] = tripKey.split(' ')
+  return /^\d{4}-\d\d-\d\d$/.test(day) && rest.length ? `${rest.join(' ')} · ${thaiDate(day)}` : tripKey
 }
 // Person stacking boxes onto the back of a truck.
 function LoadIcon() {
@@ -118,11 +124,10 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
       <section className="scanex-points" aria-labelledby="scanex-points-title" aria-live="polite">
         <h2 id="scanex-points-title">แต้มสะสมของฉัน</h2>
         <p className="scanex-points__big">{points ? points.total.toLocaleString('th-TH') : pointsError ? '–' : '…'}</p>
-        <p className="scanex-points__rule">จบงาน 1 เที่ยว = 5 แต้ม</p>
         {pointsError && <p className="scanex-login__error">{pointsError}</p>}
-        {points && <p className="scanex-points__sub">จบแล้ว {points.trips.toLocaleString('th-TH')} เที่ยว</p>}
+        <p className="scanex-points__sub">{points ? `จบแล้ว ${points.trips.toLocaleString('th-TH')} เที่ยว · ` : ''}เที่ยวละ 5 แต้ม</p>
         {points && points.recent.length > 0 && <ul className="scanex-points__list">
-          {points.recent.map((r, i) => <li key={`${r.tripKey}-${i}`}><span>{r.awardedAt.slice(0, 10)} · {r.tripKey}</span><b>+{r.points}</b></li>)}
+          {points.recent.map((r, i) => <li key={`${r.tripKey}-${i}`}><span>{tripLabel(r.tripKey)}</span><b>+{r.points}</b></li>)}
         </ul>}
       </section>
       <section className="scanex-route" aria-labelledby="scanex-route-title">
@@ -132,7 +137,7 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
         </div>
         <button type="button" onClick={onScanRoute}>{route ? 'เปลี่ยน Route' : 'สแกน Route'}</button>
       </section>
-      {locked && <p className="scanex-route__hint" role="note">สแกน QR Route ก่อน จึงจะเข้าเมนูได้</p>}
+      {locked && <p className="scanex-route__hint" role="note">สแกน QR Route ก่อนเข้าเมนู</p>}
       <nav className="scanex-menu" aria-label="เมนู">
         <button type="button" disabled={locked} onClick={onOpenLoad}>
           <LoadIcon /><span>สแกนขึ้นอะไหล่</span>{pending > 0 && <small>รอส่ง {pending}</small>}

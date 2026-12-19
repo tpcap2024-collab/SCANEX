@@ -564,6 +564,13 @@ const syncErrors: Record<string, string> = {
 type Flash = '' | Sound
 // Same Dealer + Part No. read again within this time is the same label still in view.
 const sameLabelHoldMs = 4000
+// Big start button shown before the camera opens.
+const startStyle = { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: 150, borderRadius: 16 } as const
+function CameraIcon() {
+  return <svg viewBox="0 0 64 64" width="52" height="52" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M8 22a4 4 0 0 1 4-4h8l4-6h16l4 6h8a4 4 0 0 1 4 4v26a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4z" /><circle cx="32" cy="34" r="10" />
+  </svg>
+}
 type Stage = 'idle' | 'syncing' | 'review' | 'saving'
 type SyncResult = { ok: boolean; sent: number; locked: number; expired?: boolean; message: string }
 export default function LoadingScanner({ route, token, onBack, onSessionExpired }: { route: string; token: string; onBack: () => void; onSessionExpired: () => void }) {
@@ -968,7 +975,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
               <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
               <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ซ้ำ?' : flash === 'err' ? '✕' : '✓'}</div>
             </div>
-            <p className="scanex-load__status" role="status" aria-live="polite">{status || 'กด เริ่มสแกน แล้วเล็งฉลากให้อยู่ในกรอบ'}</p>
+            {(scanning || status) && <p className="scanex-load__status" role="status" aria-live="polite">{status}</p>}
             {repeat && <div role="alertdialog" aria-labelledby="scanex-repeat" className="scanex-load__repeat">
               <p id="scanex-repeat">พบอะไหล่ซ้ำ<br />{repeat.dealerCode} | {repeat.partNo}<br />
                 <span>สแกนไปแล้ว {repeat.count} ชิ้นในเที่ยวนี้</span></p>
@@ -982,7 +989,11 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
                   <button type="button" style={{ flex: 2 }} onClick={stopCamera}>หยุดสแกน</button>
                   {torchAvailable && <button type="button" style={{ flex: 1 }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
                 </div>
-              : <button type="button" disabled={busy} onClick={() => void startCamera()}>เริ่มสแกน</button>}
+              : <button type="button" disabled={busy} onClick={() => void startCamera()} style={startStyle}>
+                  <CameraIcon />
+                  <span style={{ fontSize: '1.2rem' }}>เริ่มสแกน</span>
+                  <small style={{ margin: 0, color: '#0b3a52', fontWeight: 600 }}>เล็งฉลากให้อยู่ในกรอบ</small>
+                </button>}
           </>}
       </div>
       {/* Scrolling middle: summary and this trip's items grouped by dealer. */}

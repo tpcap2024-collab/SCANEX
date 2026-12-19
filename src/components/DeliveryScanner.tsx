@@ -18,6 +18,11 @@ function QrIcon() {
     <path d="M14 14h6v6h-6zM44 14h6v6h-6zM14 44h6v6h-6zM38 38h6v6M50 38v6M38 50h6M50 50h6v6" />
   </svg>
 }
+function CameraIcon() {
+  return <svg viewBox="0 0 64 64" width="52" height="52" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M8 22a4 4 0 0 1 4-4h8l4-6h16l4 6h8a4 4 0 0 1 4 4v26a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4z" /><circle cx="32" cy="34" r="10" />
+  </svg>
+}
 type Mode = 'home' | 'qr' | 'scan'
 type Here = { dealerCode: string; checkinId: string; method: CheckinMethod; at: string }
 type Flash = '' | Sound
@@ -399,20 +404,23 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
             <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ครบ' : flash === 'err' ? '✕' : '✓'}</div>
           </div>
-          <p className="scanex-load__status" role="status" aria-live="polite">{status || (shopDone ? 'ร้านนี้ส่งครบแล้ว' : 'กด เริ่มสแกน แล้วเล็งฉลากให้อยู่ในกรอบ')}</p>
+          {(scanning || status || shopDone) && <p className="scanex-load__status" role="status" aria-live="polite">{status || 'ร้านนี้ส่งครบแล้ว'}</p>}
           {scanning
             ? <div className="scanex-load__row">
                 <button type="button" style={{ flex: 2 }} onClick={stopCamera}>หยุดสแกน</button>
                 {torchAvailable && <button type="button" style={{ flex: 1 }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
               </div>
-            : <button type="button" onClick={() => void startCamera()}>เริ่มสแกน</button>}
+            : !shopDone && <button type="button" onClick={() => void startCamera()} style={qrStyle}>
+                <CameraIcon />
+                <span style={{ fontSize: '1.2rem' }}>เริ่มสแกน</span>
+                <small style={{ margin: 0, color: '#0b3a52', fontWeight: 600 }}>เล็งฉลากให้อยู่ในกรอบ</small>
+              </button>}
         </div>
         <section className="scanex-load__body" aria-label="รายการของร้านนี้">
-          <div className="scanex-load__sum">
-            <div className={shopDone ? 'is-ok' : ''}><b>{d ? `${d.have}/${d.need}` : '–'}</b><span>ร้านนี้</span></div>
-            <div><b>{totalDone}/{totalLoaded}</b><span>ทั้ง Route</span></div>
-            <div className={waiting ? 'is-wait' : ''}><b>{waiting}</b><span>รอส่งข้อมูล</span></div>
-          </div>
+          <p style={{ margin: '4px 0', fontWeight: 700 }}>
+            <span style={{ color: shopDone ? '#4ade80' : undefined }}>ร้านนี้ {d ? `${d.have}/${d.need}` : '–'} ชิ้น</span>
+            <span style={{ color: '#b7c9df', fontWeight: 600 }}> · ทั้ง Route {totalDone}/{totalLoaded}</span>
+          </p>
           <div className="scanex-deliver__bar" aria-hidden="true"><span style={{ width: `${d && d.need ? Math.round(d.have * 100 / d.need) : 0}%` }} /></div>
           {shopRefused.length > 0 && <p className="scanex-load__msg">ระบบไม่รับ {shopRefused.length} รายการ: {shopRefused.map(r => `${r.partNo} (${rejectText[r.rejected ?? ''] ?? r.rejected})`).join(', ')}</p>}
           <ul className="scanex-deliver__parts">
@@ -427,8 +435,8 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
           {syncMsg && <p className="scanex-load__msg" role="alert">{syncMsg}</p>}
           {shopDone
             ? <button type="button" className="scanex-load__confirm" disabled={shopConfirm === 'saving'} onClick={() => void confirmShop()}>{shopConfirm === 'saving' ? 'กำลังยืนยัน…' : 'ยืนยันส่งครบร้านนี้'}</button>
-            : <button type="button" className="scanex-load__ghost" onClick={leaveDealer}>ออกจากร้านนี้ (ยังส่งไม่ครบ)</button>}
-          <small>{syncing ? 'กำลังส่งข้อมูล…' : waiting ? `รอส่งข้อมูล ${waiting} รายการ (ส่งอัตโนมัติเมื่อมีอินเทอร์เน็ต)` : 'ส่งข้อมูลครบแล้ว'}</small>
+            : <button type="button" className="scanex-load__ghost" onClick={leaveDealer}>ออกจากร้าน (ยังไม่ครบ)</button>}
+          {(syncing || waiting > 0) && <small>{syncing ? 'กำลังส่งข้อมูล…' : `รอส่งข้อมูล ${waiting} รายการ`}</small>}
         </footer>
         {shopConfirm === 'done' && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-shop-done">
           <div className="scanex-modal__box">

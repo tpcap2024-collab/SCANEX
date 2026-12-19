@@ -23,6 +23,11 @@ function CameraIcon() {
     <path d="M8 22a4 4 0 0 1 4-4h8l4-6h16l4 6h8a4 4 0 0 1 4 4v26a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4z" /><circle cx="32" cy="34" r="10" />
   </svg>
 }
+// Finished screens: big green check + one word.
+const doneText = { color: '#4ade80', fontSize: 'clamp(2rem, 10vw, 3rem)', lineHeight: 1.2 } as const
+function DoneMark() {
+  return <span aria-hidden="true" style={{ display: 'grid', placeItems: 'center', width: 'min(52vw, 220px)', aspectRatio: '1', borderRadius: '50%', background: 'rgba(34, 197, 94, .16)', border: '6px solid #22c55e', color: '#22c55e', fontSize: 'min(34vw, 140px)', fontWeight: 900, lineHeight: 1 }}>✓</span>
+}
 type Mode = 'home' | 'qr' | 'scan'
 type Here = { dealerCode: string; checkinId: string; method: CheckinMethod; at: string }
 type Flash = '' | Sound
@@ -136,7 +141,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
         if (!aliveRef.current) return
         if (res.status === 401) { onSessionExpired(); return }
         if (!res.info) {
-          setSyncMsg(`ส่งข้อมูลไม่สำเร็จ ข้อมูลยังอยู่ในเครื่อง${res.status === 0 ? ' (ไม่มีอินเทอร์เน็ต)' : ` [${res.status} ${res.error}]`}`)
+          setSyncMsg(`ส่งข้อมูลไม่สำเร็จ ข้อมูลยังอยู่ในเครื่อง${res.status === 0 ? ' (ไม่มีอินเทอร์เน็ต)' : ''}`)
           break
         }
         const okRows = new Set(res.acceptedIds), okCheckins = new Set(res.checkinIds)
@@ -185,7 +190,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     if (gpsBusy || !info) return
     unlockSounds()
     const withCoords = info.dealers.filter(d => d.lat !== null && d.lng !== null)
-    if (!withCoords.length) { setNotice('ยังไม่มีพิกัดร้านของเที่ยวนี้ใน DEALER_MASTER ให้ใช้ QR ร้าน'); playSound('err'); return }
+    if (!withCoords.length) { setNotice('ร้านในเที่ยวนี้ยังไม่มีพิกัด ให้ใช้ QR ร้าน'); playSound('err'); return }
     setGpsBusy(true)
     setNotice('กำลังหาตำแหน่ง GPS…')
     const pos = await getPosition(15000)
@@ -349,7 +354,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     if (left || !need || have < need) {
       setShopConfirm('')
       playSound('err')
-      setSyncMsg(left ? `ยังส่งข้อมูลไม่ครบ ${left} รายการ ตรวจอินเทอร์เน็ตแล้วกดยืนยันอีกครั้ง` : `ในชีตยังไม่ครบ ${have}/${need} ชิ้น`)
+      setSyncMsg(left ? `ยังส่งข้อมูลไม่ครบ ${left} รายการ ตรวจอินเทอร์เน็ตแล้วกดยืนยันอีกครั้ง` : `ยังส่งไม่ครบ ${have}/${need} ชิ้น`)
       return
     }
     setShopConfirm('done')
@@ -438,12 +443,12 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             : <button type="button" className="scanex-load__ghost" onClick={leaveDealer}>ออกจากร้าน (ยังไม่ครบ)</button>}
           {(syncing || waiting > 0) && <small>{syncing ? 'กำลังส่งข้อมูล…' : `รอส่งข้อมูล ${waiting} รายการ`}</small>}
         </footer>
-        {shopConfirm === 'done' && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-shop-done">
-          <div className="scanex-modal__box">
-            <h2 id="scanex-shop-done">✓ ส่งครบร้าน {here.dealerCode}</h2>
-            <p className="scanex-modal__sub">{d?.name ? `${d.name} · ` : ''}{d?.need ?? 0} ชิ้น · บันทึกในชีตแล้ว</p>
-            <p className="scanex-modal__total">ทั้ง Route ส่งแล้ว {totalDone}/{totalLoaded} ชิ้น{allDone ? ' · ครบทั้งเที่ยว' : ''}</p>
-            <button type="button" className="scanex-load__confirm" onClick={leaveDealer}>{allDone ? 'กลับหน้ารวม' : 'ไปร้านถัดไป'}</button>
+        {shopConfirm === 'done' && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-shop-done" style={{ background: '#0a1424' }}>
+          <div style={{ display: 'grid', justifyItems: 'center', gap: 14, width: 'min(100%, 420px)', textAlign: 'center' }}>
+            <DoneMark />
+            <strong id="scanex-shop-done" style={doneText}>ส่งครบแล้ว</strong>
+            <span style={{ fontSize: '1.2rem', fontWeight: 700 }}>{here.dealerCode}{d?.name ? ` · ${d.name}` : ''}</span>
+            <button type="button" className="scanex-load__confirm" style={{ width: '100%', marginTop: 12 }} onClick={leaveDealer}>{allDone ? 'กลับหน้ารวม' : 'ไปร้านถัดไป'}</button>
           </div>
         </div>}
       </main>
@@ -461,8 +466,8 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
           </header>
         </div>
         <section role="status" aria-live="polite" style={{ flex: 1, display: 'grid', placeContent: 'center', justifyItems: 'center', gap: 14, textAlign: 'center' }}>
-          <span aria-hidden="true" style={{ display: 'grid', placeItems: 'center', width: 'min(52vw, 220px)', aspectRatio: '1', borderRadius: '50%', background: 'rgba(34, 197, 94, .16)', border: '6px solid #22c55e', color: '#22c55e', fontSize: 'min(34vw, 140px)', fontWeight: 900, lineHeight: 1 }}>✓</span>
-          <strong style={{ color: '#4ade80', fontSize: 'clamp(2rem, 10vw, 3rem)', lineHeight: 1.2 }}>ส่งครบแล้ว</strong>
+          <DoneMark />
+          <strong style={doneText}>ส่งครบแล้ว</strong>
           {info?.awarded && <span style={{ color: '#fbbf24', fontSize: '1.3rem', fontWeight: 800 }}>ได้รับ 5 แต้ม</span>}
           {waiting > 0 && <small style={{ color: '#f3c46b' }}>{syncing ? 'กำลังส่งข้อมูล…' : `รอส่งข้อมูล ${waiting} รายการ`}</small>}
         </section>
@@ -522,7 +527,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
               <span>{d.dealerCode}{d.name ? ` · ${d.name}` : ''}</span>
               <span className={complete ? 'scanex-tag is-ok' : 'scanex-tag is-wait'}>{complete ? '✓ ครบ' : `${d.have}/${d.need}`}</span>
             </summary>
-            {(d.missing || d.lat === null) && <p className="scanex-deliver__warn">{d.missing ? 'ไม่มีใน DEALER_MASTER' : 'ยังไม่มีพิกัด'} · ใช้ได้เฉพาะ QR</p>}
+            {(d.missing || d.lat === null) && <p className="scanex-deliver__warn">ใช้ได้เฉพาะ QR</p>}
             <ul>
               {d.parts.map(p => <li key={p.partNo}>
                 <span className="scanex-group__part">{p.partNo}</span>

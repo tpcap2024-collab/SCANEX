@@ -958,6 +958,24 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   const sheetGroups = locked && trip ? groupByDealer(trip.items) : []
   const shownCount = locked && trip ? trip.items.length : tripRows.length
   const shownDealers = locked ? sheetGroups.length : groups.length
+  // Confirmed trip: only a big "ยืนยันแล้ว" in the middle of the screen.
+  if (locked) {
+    return (
+      <main className="scanex-loading scanex-load" lang="th">
+        <div className="scanex-load__top">
+          <header className="scanex-load__bar">
+            <button type="button" className="scanex-load__back" onClick={onBack}>← เมนู</button>
+            <h1>สแกนขึ้นอะไหล่</h1>
+            <span className="scanex-chip">{route} · {thaiDate(tripDate)}</span>
+          </header>
+        </div>
+        <section role="status" aria-live="polite" style={{ flex: 1, display: 'grid', placeContent: 'center', justifyItems: 'center', gap: 14, textAlign: 'center' }}>
+          <span aria-hidden="true" style={{ display: 'grid', placeItems: 'center', width: 'min(52vw, 220px)', aspectRatio: '1', borderRadius: '50%', background: 'rgba(34, 197, 94, .16)', border: '6px solid #22c55e', color: '#22c55e', fontSize: 'min(34vw, 140px)', fontWeight: 900, lineHeight: 1 }}>✓</span>
+          <strong style={{ color: '#4ade80', fontSize: 'clamp(2rem, 10vw, 3rem)', lineHeight: 1.2 }}>ยืนยันแล้ว</strong>
+        </section>
+      </main>
+    )
+  }
   return (
     <main className="scanex-loading scanex-load" lang="th">
       {/* Pinned top: back, title, Route + date, camera, status and scan buttons. */}

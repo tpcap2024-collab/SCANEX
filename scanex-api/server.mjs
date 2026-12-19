@@ -84,8 +84,40 @@ function tripReply(data) {
   })) : []
   return { status: data?.status === 'CONFIRMED' ? 'CONFIRMED' : 'OPEN', confirmedBy: String(data?.confirmedBy ?? ''), confirmedAt: String(data?.confirmedAt ?? ''), items }
 }
-
-const routes = new Set(['/api/login', '/api/me', '/api/loading-ocr-sync', '/api/trip', '/api/trip-confirm'])
+// ---- Delivery ----
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const dealerPattern = /^[0-9]{5}[A-Z]$/
+const partPattern = /^[A-Z0-9]{5}-[A-Z0-9]{5}$/
+const isoPattern = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
+const isoOk = v => typeof v === 'string' && isoPattern.test(v) && Number.isFinite(Date.parse(v))
+const optNum = (v, max) => v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= max)
+function validCheckins(list) {
+  return Array.isArray(list) && list.length <= 50 && list.every(c => c && typeof c.id === 'string' && uuidPattern.test(c.id) &&
+    typeof c.dealerCode === 'string' && dealerPattern.test(c.dealerCode) && ['QR', 'GPS', 'GPS_OUT'].includes(c.method) && isoOk(c.checkedAt) &&
+    optNum(c.lat, 90) && optNum(c.lng, 180) && optNum(c.accuracy, 100000))
+}
+function validDeliveries(list) {
+  return Array.isArray(list) && list.length <= 100 && list.every(r => r && typeof r.id === 'string' && uuidPattern.test(r.id) &&
+    typeof r.dealerCode === 'string' && dealerPattern.test(r.dealerCode) && typeof r.partNo === 'string' && partPattern.test(r.partNo) &&
+    isoOk(r.deliveredAt) && (r.checkinId === undefined || r.checkinId === '' || (typeof r.checkinId === 'string' && uuidPattern.test(r.checkinId))))
+}
+// Delivery may finish after midnight: allow the loading date of today or the 2 days before.
+const deliveryDateOk = date => date <= bangkokDate() && date >= bangkokDate(-2)
+function countsReply(list) {
+  return Array.isArray(list) ? list.slice(0, 5000).map(i => ({ dealerCode: String(i?.dealerCode ?? ''), partNo: String(i?.partNo ?? ''), count: Number(i?.count) || 0 })) : []
+}
+function deliveryReply(data) {
+  const dealers = Array.isArray(data?.dealers) ? data.dealers.slice(0, 500).map(d => ({
+    dealerCode: String(d?.dealerCode ?? ''), name: String(d?.name ?? ''),
+    lat: typeof d?.lat === 'number' ? d.lat : null, lng: typeof d?.lng === 'number' ? d.lng : null,
+    radius: typeof d?.radius === 'number' ? d.radius : 150, missing: d?.missing === true,
+  })) : []
+  return {
+    status: data?.status === 'CONFIRMED' ? 'CONFIRMED' : 'OPEN', loaded: countsReply(data?.loaded), delivered: countsReply(data?.delivered),
+    dealers, completed: data?.completed === true, awarded: data?.awarded === true,
+  }
+}
+const routes = new Set(['/api/login', '/api/me', '/api/loading-ocr-sync', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync'])
 let active = 0
 createServer(async (req, res) => {
   const send = (status, data) => {
@@ -168,6 +200,38 @@ createServer(async (req, res) => {
         throw gasError(data)
       }
       return send(200, { ok: true, ...tripReply(data) })
+    }
+    // /api/delivery: loaded vs delivered counts, dealers (DEALER_MASTER) of this trip.
+    if (req.url === '/api/delivery') {
+      const p = tripParams(body)
+      if (!p || !deliveryDateOk(p.date)) return send(400, { error: 'invalid_trip' })
+      const data = await callGas({ action: 'delivery_info', employeeId: session.sub, ...p })
+      if (data?.ok !== true) {
+        if (data?.error === 'user_inactive') return send(401, { error: 'user_inactive' })
+        if (data?.error === 'invalid_trip') return send(400, { error: 'invalid_trip' })
+        throw gasError(data)
+      }
+      return send(200, { ok: true, ...deliveryReply(data) })
+    }
+    // /api/delivery-sync: check-ins + delivered pieces of one trip, stamped with the logged-in employee.
+    if (req.url === '/api/delivery-sync') {
+      const p = tripParams(body)
+      if (!p || !deliveryDateOk(p.date)) return send(400, { error: 'invalid_trip' })
+      if (!validCheckins(body?.checkins) || !validDeliveries(body?.rows)) return send(400, { error: 'invalid_rows' })
+      const checkins = body.checkins.map(({ id, dealerCode, method, checkedAt, lat, lng, accuracy }) => ({ id, dealerCode, method, checkedAt, lat: lat ?? null, lng: lng ?? null, accuracy: accuracy ?? null }))
+      const rows = body.rows.map(({ id, dealerCode, partNo, deliveredAt, checkinId }) => ({ id, dealerCode, partNo, deliveredAt, checkinId: checkinId ?? '' }))
+      const data = await callGas({ action: 'delivery_sync', employeeId: session.sub, ...p, checkins, rows })
+      if (data?.ok !== true) {
+        if (data?.error === 'user_inactive') return send(401, { error: 'user_inactive' })
+        if (data?.error === 'busy_retry') return send(503, { error: 'busy_retry' })
+        if (data?.error === 'invalid_rows') return send(400, { error: 'invalid_rows' })
+        throw gasError(data)
+      }
+      const rowIds = new Set(rows.map(r => r.id)), checkinIdSet = new Set(checkins.map(c => c.id))
+      const acceptedIds = Array.isArray(data.acceptedIds) ? data.acceptedIds.filter(id => rowIds.has(id)) : []
+      const rejected = Array.isArray(data.rejected) ? data.rejected.filter(r => rowIds.has(r?.id)).map(r => ({ id: r.id, reason: ['not_confirmed', 'not_loaded', 'over'].includes(r.reason) ? r.reason : 'refused' })) : []
+      const checkinIds = Array.isArray(data.checkinIds) ? data.checkinIds.filter(id => checkinIdSet.has(id)) : []
+      return send(200, { ok: true, ...deliveryReply(data), acceptedIds, rejected, checkinIds })
     }
     // /api/loading-ocr-sync: rows are validated, then stamped with the logged-in employee ID.
     if (!validBatch(body?.rows)) return send(400, { error: 'invalid_rows' })

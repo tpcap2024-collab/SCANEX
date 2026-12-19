@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import LoadingScanner from './components/LoadingScanner'
+import PartsList from './components/PartsList'
 import RouteScanner from './components/RouteScanner'
 import { apiBase, clearRoute, clearSession, loadRoute, loadSession, pendingCount, postApi, saveRoute, saveSession, type Session } from './session'
 import { unlockSounds } from './sound'
 import './App.css'
 
-type View = 'home' | 'route' | 'load'
+type View = 'home' | 'route' | 'load' | 'list'
 type Points = { total: number; trips: number; recent: { tripKey: string; points: number; awardedAt: string }[] }
 
 const loginErrors: Record<string, string> = {
@@ -88,8 +89,8 @@ function Login({ notice, onLogin }: { notice: string; onLogin: (session: Session
   )
 }
 
-function Home({ session, route, onScanRoute, onOpenLoad, onLogout, onExpired }: {
-  session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onLogout: () => void; onExpired: () => void
+function Home({ session, route, onScanRoute, onOpenLoad, onOpenList, onLogout, onExpired }: {
+  session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onOpenList: () => void; onLogout: () => void; onExpired: () => void
 }) {
   const [points, setPoints] = useState<Points | null>(null)
   const [pointsError, setPointsError] = useState('')
@@ -146,7 +147,7 @@ function Home({ session, route, onScanRoute, onOpenLoad, onLogout, onExpired }: 
           <LoadIcon /><span>สแกนขึ้นอะไหล่</span>{pending > 0 && <small>รอส่ง {pending}</small>}
         </button>
         <button type="button" disabled><CheckIcon /><span>สแกนส่งอะไหล่</span><small className="scanex-soon">เร็ว ๆ นี้</small></button>
-        <button type="button" disabled><ListIcon /><span>รายการอะไหล่</span><small className="scanex-soon">เร็ว ๆ นี้</small></button>
+        <button type="button" disabled={locked} onClick={onOpenList}><ListIcon /><span>รายการอะไหล่</span></button>
         <button type="button" disabled><ReportIcon /><span>รายงานความคืบหน้า</span><small className="scanex-soon">เร็ว ๆ นี้</small></button>
       </nav>
       <footer className="scanex-home__footer">Scan Smart. Deliver Right.</footer>
@@ -195,9 +196,13 @@ function App() {
   if (view === 'load' && route) {
     return <LoadingScanner route={route} token={session.token} onBack={() => setView('home')} onSessionExpired={expired} />
   }
+  if (view === 'list' && route) {
+    return <PartsList route={route} token={session.token} onBack={() => setView('home')} onSessionExpired={expired} />
+  }
   return <Home session={session} route={route}
     onScanRoute={() => { unlockSounds(); setView('route') }}
     onOpenLoad={() => setView('load')}
+    onOpenList={() => setView('list')}
     onLogout={() => { if (window.confirm('ออกจากระบบ?')) logout() }}
     onExpired={expired} />
 }

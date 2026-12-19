@@ -1,21 +1,20 @@
 import { useEffect, useState } from 'react'
+import DeliveryScanner from './components/DeliveryScanner'
 import LoadingScanner from './components/LoadingScanner'
 import PartsList from './components/PartsList'
 import RouteScanner from './components/RouteScanner'
+import { deliveryPendingCount } from './delivery'
 import { apiBase, clearRoute, clearSession, loadRoute, loadSession, pendingCount, postApi, saveRoute, saveSession, type Session } from './session'
 import { unlockSounds } from './sound'
 import './App.css'
-
-type View = 'home' | 'route' | 'load' | 'list'
+type View = 'home' | 'route' | 'load' | 'deliver' | 'list'
 type Points = { total: number; trips: number; recent: { tripKey: string; points: number; awardedAt: string }[] }
-
 const loginErrors: Record<string, string> = {
   invalid_login: 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง',
   locked: 'ใส่รหัสผิดหลายครั้ง กรุณารอ 15 นาทีแล้วลองใหม่',
   no_api: 'ยังไม่ได้ตั้งค่า VITE_SCANEX_API_URL',
   network: 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่',
 }
-
 // Person stacking boxes onto the back of a truck.
 function LoadIcon() {
   return <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -41,13 +40,11 @@ function ReportIcon() {
     <path d="M10 54h44" /><rect x="16" y="34" width="8" height="16" /><rect x="28" y="24" width="8" height="26" /><rect x="40" y="14" width="8" height="36" />
   </svg>
 }
-
 function Login({ notice, onLogin }: { notice: string; onLogin: (session: Session) => void }) {
   const [employeeId, setEmployeeId] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-
   async function submit(event: { preventDefault(): void }) {
     event.preventDefault()
     const id = employeeId.normalize('NFKC').trim().toUpperCase()
@@ -65,7 +62,6 @@ function Login({ notice, onLogin }: { notice: string; onLogin: (session: Session
     const code = typeof data.error === 'string' ? data.error : ''
     setError(loginErrors[code] ?? (status === 429 ? loginErrors.locked : 'เข้าสู่ระบบไม่สำเร็จ กรุณาลองใหม่'))
   }
-
   return (
     <main className="scanex-home" lang="th">
       <header className="scanex-home__header">
@@ -88,14 +84,13 @@ function Login({ notice, onLogin }: { notice: string; onLogin: (session: Session
     </main>
   )
 }
-
-function Home({ session, route, onScanRoute, onOpenLoad, onOpenList, onLogout, onExpired }: {
-  session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onOpenList: () => void; onLogout: () => void; onExpired: () => void
+function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenList, onLogout, onExpired }: {
+  session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onOpenDeliver: () => void; onOpenList: () => void; onLogout: () => void; onExpired: () => void
 }) {
   const [points, setPoints] = useState<Points | null>(null)
   const [pointsError, setPointsError] = useState('')
   const [pending] = useState(pendingCount)
-
+  const [deliverPending] = useState(deliveryPendingCount)
   useEffect(() => {
     let alive = true
     void postApi('/api/me', {}, session.token).then(({ status, data }) => {
@@ -110,7 +105,6 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenList, onLogout, o
     // Load once per session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.token])
-
   const locked = !route
   return (
     <main className="scanex-home" lang="th">
@@ -121,7 +115,6 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenList, onLogout, o
         </div>
         <button type="button" className="scanex-ghost" onClick={onLogout}>ออกจากระบบ</button>
       </header>
-
       <section className="scanex-points" aria-labelledby="scanex-points-title" aria-live="polite">
         <h2 id="scanex-points-title">แต้มสะสมของฉัน</h2>
         <p className="scanex-points__big">{points ? points.total.toLocaleString('th-TH') : pointsError ? '–' : '…'}</p>
@@ -132,7 +125,6 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenList, onLogout, o
           {points.recent.map((r, i) => <li key={`${r.tripKey}-${i}`}><span>{r.awardedAt.slice(0, 10)} · {r.tripKey}</span><b>+{r.points}</b></li>)}
         </ul>}
       </section>
-
       <section className="scanex-route" aria-labelledby="scanex-route-title">
         <div>
           <h2 id="scanex-route-title">Route</h2>
@@ -140,13 +132,14 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenList, onLogout, o
         </div>
         <button type="button" onClick={onScanRoute}>{route ? 'เปลี่ยน Route' : 'สแกน Route'}</button>
       </section>
-
       {locked && <p className="scanex-route__hint" role="note">สแกน QR Route ก่อน จึงจะเข้าเมนูได้</p>}
       <nav className="scanex-menu" aria-label="เมนู">
         <button type="button" disabled={locked} onClick={onOpenLoad}>
           <LoadIcon /><span>สแกนขึ้นอะไหล่</span>{pending > 0 && <small>รอส่ง {pending}</small>}
         </button>
-        <button type="button" disabled><CheckIcon /><span>สแกนส่งอะไหล่</span><small className="scanex-soon">เร็ว ๆ นี้</small></button>
+        <button type="button" disabled={locked} onClick={onOpenDeliver}>
+          <CheckIcon /><span>สแกนส่งอะไหล่</span>{deliverPending > 0 && <small>รอส่ง {deliverPending}</small>}
+        </button>
         <button type="button" disabled={locked} onClick={onOpenList}><ListIcon /><span>รายการอะไหล่</span></button>
         <button type="button" disabled><ReportIcon /><span>รายงานความคืบหน้า</span><small className="scanex-soon">เร็ว ๆ นี้</small></button>
       </nav>
@@ -154,13 +147,11 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenList, onLogout, o
     </main>
   )
 }
-
 function App() {
   const [session, setSession] = useState(loadSession)
   const [route, setRoute] = useState(() => (loadSession() ? loadRoute() : ''))
   const [view, setView] = useState<View>('home')
   const [notice, setNotice] = useState('')
-
   function logout(message = '') {
     clearSession()
     clearRoute()
@@ -169,7 +160,6 @@ function App() {
     setView('home')
     setNotice(message)
   }
-
   // Sign out automatically when the 12-hour session ends.
   useEffect(() => {
     if (!session) return
@@ -178,7 +168,6 @@ function App() {
     }, 60000)
     return () => window.clearInterval(timer)
   }, [session])
-
   if (!session) {
     return <Login notice={notice} onLogin={next => {
       saveSession(next)
@@ -196,15 +185,18 @@ function App() {
   if (view === 'load' && route) {
     return <LoadingScanner route={route} token={session.token} onBack={() => setView('home')} onSessionExpired={expired} />
   }
+  if (view === 'deliver' && route) {
+    return <DeliveryScanner route={route} token={session.token} onBack={() => setView('home')} onSessionExpired={expired} />
+  }
   if (view === 'list' && route) {
     return <PartsList route={route} token={session.token} onBack={() => setView('home')} onSessionExpired={expired} />
   }
   return <Home session={session} route={route}
     onScanRoute={() => { unlockSounds(); setView('route') }}
     onOpenLoad={() => setView('load')}
+    onOpenDeliver={() => { unlockSounds(); setView('deliver') }}
     onOpenList={() => setView('list')}
     onLogout={() => { if (window.confirm('ออกจากระบบ?')) logout() }}
     onExpired={expired} />
 }
-
 export default App

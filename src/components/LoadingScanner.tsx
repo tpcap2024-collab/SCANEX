@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
 import './LoadingScanner.css'
+import './DealerGroup.css'
 import { apiBase, queueKey } from '../session'
 import { playSound, unlockSounds, type Sound } from '../sound'
 import { bangkokDate, confirmTrip, countParts, fetchTrip, groupByDealer, thaiDate, thaiTime, tripErrors, type TripInfo, type TripItem } from '../trip'
@@ -960,7 +961,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       <main className="scanex-loading scanex-load" lang="th">
         <div className="scanex-load__top">
           <header className="scanex-load__bar">
-            <button type="button" className="scanex-load__back" onClick={onBack}>← เมนู</button>
+            <button type="button" className="scanex-load__back" onClick={onBack}>กลับ</button>
             <h1>สแกนขึ้นอะไหล่</h1>
             <span className="scanex-chip">{route} · {thaiDate(tripDate)}</span>
           </header>
@@ -977,7 +978,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       {/* Pinned top: back, title, Route + date, camera, status and scan buttons. */}
       <div className="scanex-load__top">
         <header className="scanex-load__bar">
-          <button type="button" className="scanex-load__back" onClick={() => { stopCamera(); onBack() }}>← เมนู</button>
+          <button type="button" className="scanex-load__back" onClick={() => { stopCamera(); onBack() }}>กลับ</button>
           <h1>สแกนขึ้นอะไหล่</h1>
           <span className="scanex-chip">{route} · {thaiDate(tripDate)}</span>
         </header>
@@ -1026,23 +1027,29 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
           <button type="button" className="scanex-load__danger" disabled={!selected.length} onClick={deleteSelected}>ลบที่เลือก ({selected.length})</button>
         </div>}
         {locked
-          ? sheetGroups.map(group => <details key={group.dealerCode} className="scanex-group">
-            <summary><span>{group.dealerCode}</span><span>{group.items.length} ชิ้น</span></summary>
+          ? sheetGroups.map(group => <details key={group.dealerCode} className="scanex-group scanex-dg">
+            <summary>
+              <span className="scanex-dg__head"><span className="scanex-dg__code">{group.dealerCode}</span></span>
+              <span className="scanex-dg__qty">{group.items.length} ชิ้น</span>
+            </summary>
             <ul>
               {countParts(group.items).map(part => <li key={part.partNo}>
-                <span className="scanex-group__part">{part.partNo}</span>
-                <span className="scanex-group__count">×{part.count}</span>
+                <span className="scanex-group__part scanex-dg__part">{part.partNo}</span>
+                <span className="scanex-group__count scanex-dg__count">×{part.count}</span>
               </li>)}
             </ul>
           </details>)
           : <>
             {!tripRows.length && <p className="scanex-load__empty">ยังไม่มีรายการ</p>}
-            {groups.map(group => <details key={group.dealerCode} className="scanex-group" open>
-              <summary><span>{group.dealerCode}</span><span>{group.items.length} ชิ้น</span></summary>
+            {groups.map(group => <details key={group.dealerCode} className="scanex-group scanex-dg" open>
+              <summary>
+                <span className="scanex-dg__head"><span className="scanex-dg__code">{group.dealerCode}</span></span>
+                <span className="scanex-dg__qty">{group.items.length} ชิ้น</span>
+              </summary>
               <ul>
                 {[...group.items].reverse().map(row => <li key={row.id}>
                   {editing && !row.synced && <input type="checkbox" checked={selected.includes(row.id)} onChange={() => toggle(row.id)} aria-label={`เลือก ${row.partNo}`} />}
-                  <span className="scanex-group__part">{row.partNo}</span>
+                  <span className="scanex-group__part scanex-dg__part">{row.partNo}</span>
                   <span className="scanex-group__time">{thaiTime(row.scannedAt)}</span>
                   <span className={row.synced ? 'scanex-tag is-ok' : row.locked ? 'scanex-tag is-bad' : 'scanex-tag is-wait'}>{row.synced ? 'ส่งแล้ว' : row.locked ? 'ถูกล็อก' : 'รอส่ง'}</span>
                 </li>)}

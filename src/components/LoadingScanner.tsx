@@ -554,10 +554,7 @@ function cameraError(error: unknown) {
   return 'เปิดกล้องไม่สำเร็จ กรุณาลองอีกครั้ง'
 }
 const syncErrors: Record<string, string> = {
-  origin_not_allowed: 'API ไม่อนุญาต URL ของแอปนี้ (ตรวจ SCANEX_ORIGIN)',
   invalid_rows: 'ข้อมูลบางรายการไม่ถูกต้อง',
-  not_configured: 'Apps Script ยังตั้งค่าไม่ครบ',
-  unauthorized: 'SCANEX_GAS_SECRET ใน Render กับ Apps Script ไม่ตรงกัน',
   busy_retry: 'ระบบไม่ว่าง ลองใหม่อีกครั้ง',
   user_inactive: 'บัญชีถูกปิดใช้งาน',
 }
@@ -872,16 +869,16 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         signal: AbortSignal.timeout(90000),
       })
     } catch {
-      return { ok: false, sent: 0, locked: 0, message: 'เชื่อมต่อ API ไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่' }
+      return { ok: false, sent: 0, locked: 0, message: 'เชื่อมต่อไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่' }
     }
     const data: { acceptedIds?: unknown; lockedIds?: unknown; error?: unknown; detail?: unknown } = await response.json().catch(() => ({}))
     if (response.status === 401) return { ok: false, sent: 0, locked: 0, expired: true, message: 'เซสชันหมดอายุ รายการยังอยู่ในเครื่อง กรุณาเข้าสู่ระบบใหม่' }
     if (!response.ok) {
       const code = typeof data.detail === 'string' && data.detail ? data.detail : typeof data.error === 'string' ? data.error : ''
-      if (response.status === 409) return { ok: false, sent: 0, locked: 0, message: 'รายการซ้ำกับในชีตแต่ข้อมูลไม่ตรงกัน' }
-      return { ok: false, sent: 0, locked: 0, message: `${syncErrors[code.split(':')[0]] ?? 'ส่งไม่สำเร็จ'} [${response.status}${code ? ' ' + code : ''}]` }
+      if (response.status === 409) return { ok: false, sent: 0, locked: 0, message: 'ข้อมูลไม่ตรงกัน กรุณาแจ้งหัวหน้า' }
+      return { ok: false, sent: 0, locked: 0, message: syncErrors[code.split(':')[0]] ?? 'ส่งไม่สำเร็จ ลองใหม่อีกครั้ง' }
     }
-    if (!Array.isArray(data.acceptedIds)) return { ok: false, sent: 0, locked: 0, message: 'API ไม่ยืนยันรายการ' }
+    if (!Array.isArray(data.acceptedIds)) return { ok: false, sent: 0, locked: 0, message: 'ส่งไม่สำเร็จ ลองใหม่อีกครั้ง' }
     const ids = new Set(data.acceptedIds)
     const lockedIds = new Set(Array.isArray(data.lockedIds) ? data.lockedIds : [])
     saveRows(rowsRef.current.map(row => ids.has(row.id) ? { ...row, synced: true, locked: undefined } : lockedIds.has(row.id) ? { ...row, locked: true } : row))
@@ -889,7 +886,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   }
   // Send everything pending, batch by batch, until nothing more can be sent.
   async function syncAll(): Promise<SyncResult> {
-    if (!apiBase) return { ok: false, sent: 0, locked: 0, message: 'ยังไม่ได้ตั้งค่า VITE_SCANEX_API_URL' }
+    if (!apiBase) return { ok: false, sent: 0, locked: 0, message: 'ระบบยังไม่พร้อม กรุณาแจ้งหัวหน้า' }
     if (syncBusy.current) return { ok: false, sent: 0, locked: 0, message: 'กำลังส่งอยู่' }
     syncBusy.current = true
     let sent = 0, lockedCount = 0
@@ -953,7 +950,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         ? { background: 'rgba(220,38,38,.55)', color: '#fff' }
         : { background: 'rgba(0,0,0,0)', color: 'transparent' }
   const reviewGroups = review ? groupByDealer(review) : []
-  const byOthers = trip && review ? review.length - review.filter(item => tripRows.some(row => row.synced && row.dealerCode === item.dealerCode && row.partNo === item.partNo && row.scannedAt === item.scannedAt)).length : 0
   // Confirmed trip: show the sheet (all phones), not only this phone's rows.
   const sheetGroups = locked && trip ? groupByDealer(trip.items) : []
   const shownCount = locked && trip ? trip.items.length : tripRows.length
@@ -1061,16 +1057,13 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         {!locked && <button type="button" className="scanex-load__confirm" disabled={busy || (!tripRows.length && !pending)} onClick={() => void startConfirm()}>
           {stage === 'syncing' ? 'กำลังส่งข้อมูล…' : stage === 'saving' ? 'กำลังยืนยัน…' : 'ยืนยันขึ้นอะไหล่ครบ'}</button>}
       </footer>}
-      {(stage === 'review' || stage === 'saving') && review && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-confirm-title">
-        <div className="scanex-modal__box">
-          <h2 id="scanex-confirm-title">ยืนยันขึ้นอะไหล่ครบ?</h2>
-          <p className="scanex-modal__sub">Route {route} · {thaiDate(tripDate)}</p>
-          <table><tbody>
-            {reviewGroups.map(group => <tr key={group.dealerCode}><td>{group.dealerCode}</td><td>{group.items.length} ชิ้น</td></tr>)}
-          </tbody></table>
-          <p className="scanex-modal__total">รวม {review.length} ชิ้น · {reviewGroups.length} ร้าน{byOthers > 0 ? ` (เครื่องอื่น ${byOthers})` : ''}</p>
+      {(stage === 'review' || stage === 'saving') && review && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-confirm-title" style={{ background: '#0a1424' }}>
+        <div style={{ display: 'grid', justifyItems: 'center', gap: 10, width: 'min(100%, 420px)', textAlign: 'center' }}>
+          <strong id="scanex-confirm-title" style={{ fontSize: 'clamp(1.6rem, 8vw, 2.2rem)' }}>ยืนยันขึ้นอะไหล่ครบ?</strong>
+          <span style={{ color: '#75e6ff', fontSize: 'clamp(3.5rem, 20vw, 5rem)', fontWeight: 900, lineHeight: 1.1 }}>{review.length}</span>
+          <span style={{ fontSize: '1.3rem', fontWeight: 700 }}>ชิ้น · {reviewGroups.length} ร้าน</span>
           {message && <p className="scanex-load__msg">{message}</p>}
-          <div className="scanex-load__row">
+          <div className="scanex-load__row" style={{ width: '100%', marginTop: 16 }}>
             <button type="button" className="scanex-load__ghost" disabled={stage === 'saving'} onClick={() => { setReview(null); setStage('idle'); setMessage('') }}>กลับไปตรวจ</button>
             <button type="button" className="scanex-load__confirm" disabled={stage === 'saving'} onClick={() => void finishConfirm()}>{stage === 'saving' ? 'กำลังยืนยัน…' : 'ยืนยัน'}</button>
           </div>

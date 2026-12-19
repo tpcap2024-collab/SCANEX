@@ -14,3 +14,70 @@
 .scanex-loading__result dd { margin: 4px 0 12px; font: 700 1.1rem ui-monospace, monospace; overflow-wrap: anywhere; }
 .scanex-loading__result dd:last-child { margin-bottom: 0; }
 .scanex-loading__note { font-size: .85rem; color: #b6c8df; }
+
+/* ---- Loading page / parts list: pinned top + bottom, scrolling middle ---- */
+.scanex-load { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; padding: 0 14px; }
+.scanex-load__top { position: sticky; top: 0; z-index: 5; display: grid; gap: 8px; padding: 10px 0 10px; background: #0a1424; border-bottom: 1px solid #24405e; }
+.scanex-load__bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.scanex-load__bar h1 { flex: 1; min-width: 0; margin: 0; font-size: 1.1rem; line-height: 1.3; }
+.scanex-loading .scanex-load__back { width: auto; min-height: 40px; padding: 4px 12px; background: #102b45; color: #eef6ff; }
+.scanex-chip { flex: none; padding: 3px 10px; border: 2px solid #4ade80; border-radius: 999px; color: #4ade80; font-weight: 800; font-size: .88rem; white-space: nowrap; }
+.scanex-load__status { margin: 0; min-height: 1.5em; color: #d3ebff; font-size: .92rem; }
+.scanex-load__row { display: flex; gap: 8px; }
+.scanex-load__row > button { flex: 1; }
+.scanex-loading .scanex-load__danger { background: #5a1f2b; color: #ffd9df; border-color: #a8475a; }
+.scanex-loading .scanex-load__ghost { background: transparent; color: #eef6ff; border-color: #48789d; }
+.scanex-load__repeat { padding: 12px; border-radius: 14px; background: #4a3312; border: 2px solid #e0a33a; }
+.scanex-load__repeat p { margin: 0 0 10px; font-weight: 700; }
+.scanex-load__repeat span { font-weight: 400; }
+.scanex-load__locked { margin: 0; padding: 10px 12px; border-radius: 12px; background: #0f3a27; border: 1px solid #22c55e; color: #bbf7d0; font-weight: 700; }
+.scanex-load__locked small { color: #a7d9bd; font-weight: 400; }
+.scanex-load__body { flex: 1; padding: 12px 0; }
+.scanex-load__sum { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.scanex-load__sum--two { grid-template-columns: repeat(2, 1fr); }
+.scanex-load__sum div { padding: 8px; border: 1px solid #365679; border-radius: 12px; background: #10233d; text-align: center; }
+.scanex-load__sum b { display: block; font-size: 1.45rem; }
+.scanex-load__sum span { font-size: .78rem; color: #b7c9df; }
+.scanex-load__sum .is-wait b { color: #fbbf24; }
+.scanex-load__listhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 14px 0 6px; }
+.scanex-load__listhead h2 { margin: 0; font-size: 1rem; }
+.scanex-loading .scanex-load__link { width: auto; min-height: 40px; padding: 4px 8px; border: 0; background: transparent; color: #75e6ff; }
+.scanex-load__empty { padding: 16px; text-align: center; color: #b7c9df; }
+.scanex-load__note { margin: 8px 0; color: #f3c46b; font-size: .85rem; }
+.scanex-group { margin-bottom: 8px; border: 1px solid #365679; border-radius: 12px; background: #10233d; }
+.scanex-group summary { display: flex; justify-content: space-between; gap: 8px; padding: 12px; font-weight: 800; cursor: pointer; list-style: none; }
+.scanex-group summary::-webkit-details-marker { display: none; }
+.scanex-group summary::after { content: '▾'; color: #75e6ff; }
+.scanex-group:not([open]) summary::after { content: '▸'; }
+.scanex-group summary span:last-of-type { margin-left: auto; color: #b7c9df; font-weight: 600; }
+.scanex-group ul { list-style: none; margin: 0; padding: 0 12px 8px; }
+.scanex-group li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid #24405e; font-size: .92rem; overflow-wrap: anywhere; }
+.scanex-group li input { width: 22px; height: 22px; flex: none; }
+.scanex-group__part { flex: 1; font-family: ui-monospace, monospace; font-weight: 700; }
+.scanex-group__time { color: #b7c9df; font-size: .8rem; }
+.scanex-group__count { font-weight: 800; color: #75e6ff; }
+.scanex-tag { flex: none; font-size: .75rem; font-weight: 700; }
+.scanex-tag.is-ok { color: #6ee7a8; }
+.scanex-tag.is-wait { color: #f3c46b; }
+.scanex-tag.is-bad { color: #fca5a5; }
+.scanex-load__foot { position: sticky; bottom: 0; z-index: 5; display: grid; gap: 4px; padding: 10px 0 max(10px, env(safe-area-inset-bottom)); background: #0a1424; border-top: 1px solid #24405e; text-align: center; }
+.scanex-load__foot small { margin: 0; font-size: .76rem; }
+.scanex-loading .scanex-load__confirm { min-height: 54px; background: #16a34a; border-color: #22c55e; color: #fff; font-size: 1.08rem; font-weight: 800; }
+.scanex-load__msg { margin: 0; color: #fca5a5; font-size: .9rem; }
+.scanex-load__done { margin: 0; padding: 12px; color: #4ade80; font-weight: 800; }
+.scanex-list__filter { align-items: center; }
+.scanex-list__filter label { flex: none; font-weight: 700; }
+.scanex-list__filter input { flex: 1; min-width: 0; min-height: 44px; padding: 6px 10px; border-radius: 10px; border: 1px solid #48789d; background: #0b1a2e; color: #f4f8ff; font: inherit; color-scheme: dark; }
+.scanex-loading .scanex-list__filter button { flex: none; width: auto; }
+.scanex-list__state { margin: 0 0 10px; color: #d3ebff; }
+.scanex-modal { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgba(2, 8, 23, .75); }
+.scanex-modal__box { width: min(100%, 420px); max-height: calc(100dvh - 32px); overflow: auto; padding: 16px; border: 1px solid #365679; border-radius: 16px; background: #10233d; }
+.scanex-modal__box h2 { margin: 0 0 4px; font-size: 1.15rem; }
+.scanex-modal__sub { margin: 0 0 8px; color: #b7c9df; font-size: .85rem; }
+.scanex-modal__box table { width: 100%; border-collapse: collapse; margin: 8px 0; }
+.scanex-modal__box td { padding: 6px 0; border-bottom: 1px solid #24405e; }
+.scanex-modal__box td:last-child { text-align: right; font-weight: 800; }
+.scanex-modal__total { margin: 6px 0 12px; font-weight: 800; }
+.scanex-loading button:focus-visible, .scanex-list__filter input:focus-visible { outline: 3px solid #7cf0ff; outline-offset: 2px; }
+/* Short screens: let the camera scroll away so the list stays usable. */
+@media (max-height: 620px) { .scanex-load__top { position: static; } }

@@ -3,6 +3,7 @@ import { queueKey } from '../session'
 import { fetchDelivery } from '../delivery'
 import { bangkokDate, countParts, fetchTrip, groupByDealer, thaiDate, tripErrors, type TripInfo } from '../trip'
 import './LoadingScanner.css'
+import './DealerGroup.css'
 // Unsent rows on this phone for the Route + date (not in the sheet yet).
 function localPending(route: string, date: string) {
   try {
@@ -47,7 +48,7 @@ export default function PartsList({ route, token, onBack, onSessionExpired }: { 
     <main className="scanex-loading scanex-load" lang="th">
       <div className="scanex-load__top">
         <header className="scanex-load__bar">
-          <button type="button" className="scanex-load__back" onClick={onBack}>← เมนู</button>
+          <button type="button" className="scanex-load__back" onClick={onBack}>← กลับ</button>
           <h1>รายการอะไหล่</h1>
           <span className="scanex-chip">{route}</span>
         </header>
@@ -68,15 +69,18 @@ export default function PartsList({ route, token, onBack, onSessionExpired }: { 
         {!loading && trip && <p style={{ margin: '4px 0 10px', fontWeight: 700 }}>{items.length} ชิ้น · {groups.length} ร้าน</p>}
         {pending > 0 && <p className="scanex-load__note">ยังไม่ได้ส่งจากเครื่องนี้ {pending} รายการ</p>}
         {!loading && trip && !items.length && <p className="scanex-load__empty">ไม่มีรายการ</p>}
-        {groups.map(group => <details key={group.dealerCode} className="scanex-group">
+        {groups.map(group => <details key={group.dealerCode} className="scanex-group scanex-dg">
           <summary>
-            <span>{group.dealerCode}{names[group.dealerCode] ? ` · ${names[group.dealerCode]}` : ''}</span>
-            <span>{group.items.length} ชิ้น</span>
+            <span className="scanex-dg__head">
+              <span className="scanex-dg__code">{group.dealerCode}</span>
+              {names[group.dealerCode] && <span className="scanex-dg__name">{names[group.dealerCode]}</span>}
+            </span>
+            <span className="scanex-dg__qty">{group.items.length} ชิ้น</span>
           </summary>
           <ul>
             {countParts(group.items).map(part => <li key={part.partNo}>
-              <span className="scanex-group__part">{part.partNo}</span>
-              <span className="scanex-group__count">×{part.count}</span>
+              <span className="scanex-group__part scanex-dg__part">{part.partNo}</span>
+              <span className="scanex-group__count scanex-dg__count">×{part.count}</span>
             </li>)}
           </ul>
         </details>)}

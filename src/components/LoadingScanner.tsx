@@ -3,22 +3,19 @@ import type { Worker } from 'tesseract.js'
 import './LoadingScanner.css'
 import { apiBase, queueKey } from '../session'
 import { playSound, unlockSounds, type Sound } from '../sound'
-
+import { bangkokDate, confirmTrip, fetchTrip, groupByDealer, thaiDate, thaiTime, tripErrors, type TripInfo, type TripItem } from '../trip'
 type Reading = { dealerCode: string; partNo: string; ocrText: string; conflict?: boolean }
-type TestRow = { id: string; dealerCode: string; partNo: string; scannedAt: string; synced: boolean; route?: string; stickerNo?: string }
+type TestRow = { id: string; dealerCode: string; partNo: string; scannedAt: string; synced: boolean; route?: string; stickerNo?: string; locked?: boolean }
 function loadRows(): TestRow[] {
   try {
     const data: unknown = JSON.parse(localStorage.getItem(queueKey) ?? '[]')
     return Array.isArray(data) ? data.filter(row => row && ['id', 'dealerCode', 'partNo', 'scannedAt'].every(key => typeof row[key] === 'string') && typeof row.synced === 'boolean' && (row.route === undefined || typeof row.route === 'string') && (row.stickerNo === undefined || typeof row.stickerNo === 'string')) : []
   } catch { return [] }
 }
-
-
 // Lower resolution = faster OCR. Text inside the guide still needs ~20px height.
 const cameraWidth = 1280
 const cameraHeight = 720
 const guideMaxWidth = 960
-
 function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
   const v = video.getBoundingClientRect()
   const g = guide.getBoundingClientRect()
@@ -40,22 +37,18 @@ function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
   ctx.drawImage(video, x, y, w, h, 0, 0, canvas.width, canvas.height)
   return canvas
 }
-
 type Point = readonly [number, number]
 type Quad = readonly [Point, Point, Point, Point] // TL, TR, BR, BL
-
 // Printed label is about 2.95 : 1. Used to restore proportions after perspective correction.
 const labelAspect = 2.95
 // Labels tilted more than this are refused (user straightens the phone) instead of risking a misread.
 const maxTiltDeg = 35
-
 function polygonArea(q: Quad) {
   let a = 0
   for (let i = 0; i < 4; i++) { const [x1, y1] = q[i], [x2, y2] = q[(i + 1) % 4]; a += x1 * y2 - x2 * y1 }
   return Math.abs(a) / 2
 }
 const dist = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1])
-
 // Find the 4 corners of a bright label, even when tilted (about ±40°) or shot at an angle.
 function findLabelQuads(data: Uint8ClampedArray, w: number, h: number): Quad[] {
   const queue = new Int32Array(w * h)
@@ -130,7 +123,6 @@ function findLabelQuads(data: Uint8ClampedArray, w: number, h: number): Quad[] {
   if (!largest || !shaped) return []
   return largest === shaped ? [largest.quad] : [largest.quad, shaped.quad]
 }
-
 // Homography mapping the unit square (0..1) to the quad.
 function squareToQuad(q: Quad) {
   const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = q
@@ -145,7 +137,6 @@ function squareToQuad(q: Quad) {
     g, h: hh,
   }
 }
-
 // Straighten the quad from src into an upright W x H image (bilinear sampling).
 function warpQuad(src: Uint8ClampedArray, sw: number, sh: number, quad: Quad, W: number, H: number) {
   const m = squareToQuad(quad)
@@ -169,15 +160,12 @@ function warpQuad(src: Uint8ClampedArray, sw: number, sh: number, quad: Quad, W:
   }
   return out
 }
-
 // Output size: keep the label's own resolution (no upscale beyond 960 px), restore 2.95 : 1.
 function warpSize(quad: Quad, scale: number) {
   const width = Math.max(dist(quad[0], quad[1]), dist(quad[3], quad[2])) / scale
   const W = Math.round(Math.max(420, Math.min(960, width)))
   return [W, Math.round(W / labelAspect)] as const
 }
-
-
 // ---- Dealer-box anchor: find the printed box around the Dealer Code directly in the guide frame. ----
 // Part No. is printed on the same row, to the left of this box, so both fields are located from it
 // without needing the label's outer edge (which blends into grey boxes or nearby labels).
@@ -197,7 +185,6 @@ function regionSize(q: Quad, minWidth: number) {
 }
 const dealerUV = [0.04, 0.12, 0.96, 0.88] as const
 const partUV = [-2.15, 0.02, -0.05, 0.9] as const
-
 function findDealerAnchors(data: Uint8ClampedArray, w: number, h: number): Quad[] {
   const gray = new Uint8Array(w * h)
   const histogram = new Uint32Array(256)
@@ -309,7 +296,6 @@ function findDealerAnchors(data: Uint8ClampedArray, w: number, h: number): Quad[
   found.sort((a, b) => b.score - a.score)
   return found.slice(0, 2).map(f => f.quad)
 }
-
 type AnchorRead = { dealer: HTMLCanvasElement; part: HTMLCanvasElement; box: Quad; strip: Quad }
 function regionCanvas(src: Uint8ClampedArray, sw: number, sh: number, quad: Quad, minWidth: number) {
   const [W, H] = regionSize(quad, minWidth)
@@ -376,9 +362,7 @@ function findPhotoLabels(image: HTMLCanvasElement): HTMLCanvasElement[] {
   }
   return labels
 }
-
 type Rect = { x0: number; y0: number; x1: number; y1: number } // fractions of the label
-
 // Find the printed box around the Dealer Code inside the straightened label.
 // Its white interior is fully enclosed by dark lines, so it can be located exactly even when
 // the label crop includes cardboard. Part No. sits on the same row, to the left of the box.
@@ -428,7 +412,6 @@ function findDealerBox(data: Uint8ClampedArray, w: number, h: number): Rect | nu
   }
   return best ? best.r : null
 }
-
 // OCR regions derived from the dealer box.
 function anchoredBoxes(box: Rect) {
   const bh = box.y1 - box.y0, bw = box.x1 - box.x0
@@ -437,7 +420,6 @@ function anchoredBoxes(box: Rect) {
   const part = [Math.max(0, box.x0 - bw * 2.1), Math.max(0, box.y0 + bh * 0.02), Math.max(0.05, box.x0 - bw * 0.06), Math.min(1, box.y1 - bh * 0.1)] as const
   return { dealer, part }
 }
-
 // Dealer box located on this label (null if the printed box is not visible).
 function anchorBoxesFor(label: HTMLCanvasElement) {
   const scale = Math.min(1, 420 / label.width)
@@ -450,7 +432,6 @@ function anchorBoxesFor(label: HTMLCanvasElement) {
   const box = findDealerBox(ctx.getImageData(0, 0, small.width, small.height).data, small.width, small.height)
   return box ? anchoredBoxes(box) : null
 }
-
 // Coordinates relative to the complete, upright sticker, cropped to its edges.
 function stickerRegion(source: HTMLCanvasElement, bounds: readonly [number, number, number, number], minWidth: number) {
   const [left, top, right, bottom] = bounds
@@ -470,14 +451,12 @@ function stickerRegion(source: HTMLCanvasElement, bounds: readonly [number, numb
   ctx.drawImage(source, x, y, w, h, padding, padding, canvas.width - 2 * padding, canvas.height - 2 * padding)
   return canvas
 }
-
 function dealerCodes(text: string) {
   const normalized = text.normalize('NFKC').toUpperCase()
   // Allow OCR to insert spaces between digits or before the final letter.
   const matches = normalized.match(/\b[0-9](?:[ \t]*[0-9]){4}[ \t]*[A-Z]\b/g) ?? []
   return [...new Set(matches.map((code) => code.replace(/[ \t]/g, '')))]
 }
-
 // Keep the original crop untouched; only create a contrast variant on retry.
 function contrastVariant(source: HTMLCanvasElement): HTMLCanvasElement | null {
   const canvas = document.createElement('canvas')
@@ -517,17 +496,14 @@ function contrastVariant(source: HTMLCanvasElement): HTMLCanvasElement | null {
   ctx.putImageData(image, padding, padding)
   return canvas
 }
-
 function parseDealer(text: string) {
   const codes = dealerCodes(text)
   return codes.length === 1 ? codes[0] : ''
 }
-
 function parsePart(text: string) {
   const part = text.normalize('NFKC').toUpperCase().replace(/[ \t]/g, '').replace(/[\u2010-\u2015]/g, '-').trim()
   return /^[A-Z0-9]{5}-[A-Z0-9]{5}$/.test(part) ? part : ''
 }
-
 // Anchored Part crop can include the label border: find the code anywhere in the line.
 // Only codes starting with 5 digits count, so stray text can't block a correct fixed-box read.
 function parsePartLoose(text: string) {
@@ -537,7 +513,6 @@ function parsePartLoose(text: string) {
   const found = [...new Set([...(line.match(pattern) ?? []), ...(line.replace(/[ \t]/g, '').match(pattern) ?? [])])]
   return found.length === 1 ? found[0] : ''
 }
-
 // Confidence is a retry signal, not proof that a code is correct.
 const ocrRetryThreshold = 75
 async function readOcrField(worker: Worker, crop: HTMLCanvasElement, parse: (text: string) => string, active: () => boolean) {
@@ -554,7 +529,6 @@ async function readOcrField(worker: Worker, crop: HTMLCanvasElement, parse: (tex
   const value = !conflict && alternative && (retry.confidence >= ocrRetryThreshold || alternative === original) ? alternative : ''
   return { value, raw: `${first.text.trim()} | retry: ${retry.text.trim()}`, conflict }
 }
-
 // Dealer Code box sits at slightly different positions between label templates.
 // Read the original box first; only if it fails, read a box shifted to the right.
 const dealerBox = [0.55, 0.39, 0.78, 0.565] as const
@@ -567,12 +541,10 @@ async function readDealerField(worker: Worker, label: HTMLCanvasElement, active:
   const raw = `${first.raw} | shifted: ${shifted.raw}`
   return shifted.value || shifted.conflict ? { ...shifted, raw } : { ...first, raw }
 }
-
 const partBox = [0.025, 0.35, 0.43, 0.54] as const
 function releaseWorker(worker: Worker | null) {
   if (worker) void worker.terminate().catch(() => undefined)
 }
-
 function cameraError(error: unknown) {
   if (error instanceof DOMException) {
     if (error.name === 'NotAllowedError') return 'ยังไม่ได้อนุญาตกล้อง ให้เปิดสิทธิ์ Camera ของเว็บไซต์แล้วลองอีกครั้ง'
@@ -594,6 +566,8 @@ const syncErrors: Record<string, string> = {
 type Flash = '' | Sound
 // Same Dealer + Part No. read again within this time is the same label still in view.
 const sameLabelHoldMs = 4000
+type Stage = 'idle' | 'syncing' | 'review' | 'saving'
+type SyncResult = { ok: boolean; sent: number; locked: number; expired?: boolean; message: string }
 
 export default function LoadingScanner({ route, token, onBack, onSessionExpired }: { route: string; token: string; onBack: () => void; onSessionExpired: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -604,22 +578,32 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   const syncBusy = useRef(false)
   const [rows, setRows] = useState<TestRow[]>(loadRows)
   const rowsRef = useRef(rows)
-  // Route is chosen on the menu (QR) and fixed for this page.
+  // Route is chosen on the menu (QR) and fixed for this page. Trip = Route + today's date (Bangkok).
   const routeRef = useRef(route)
   routeRef.current = route
+  const [tripDate] = useState(() => bangkokDate())
+  const [trip, setTrip] = useState<TripInfo | null>(null)
+  const locked = trip?.status === 'CONFIRMED'
   const [scanning, setScanning] = useState(false)
   const [status, setStatus] = useState('')
   const [flash, setFlash] = useState<Flash>('')
-  const [last, setLast] = useState<TestRow | null>(null)
   const [repeat, setRepeat] = useState<{ dealerCode: string; partNo: string; count: number } | null>(null)
   const repeatAnswer = useRef<((count: boolean) => void) | null>(null)
+  const [editing, setEditing] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
-  const [syncing, setSyncing] = useState(false)
-  const [syncStatus, setSyncStatus] = useState('')
+  const [stage, setStage] = useState<Stage>('idle')
+  const [review, setReview] = useState<TripItem[] | null>(null)
+  const [message, setMessage] = useState('')
   const [torchAvailable, setTorchAvailable] = useState(false)
   const [torchOn, setTorchOn] = useState(false)
+
+  const isThisTrip = (row: TestRow) => row.route === route && bangkokDate(row.scannedAt) === tripDate
+  const tripRows = rows.filter(isThisTrip)
+  const groups = groupByDealer(tripRows)
   const pending = rows.filter(row => !row.synced).length
-  const syncedCount = rows.length - pending
+  const tripPending = tripRows.filter(row => !row.synced).length
+  const otherPending = pending - tripPending
+  const busy = stage !== 'idle'
 
   function answerRepeat(count: boolean) {
     const resolve = repeatAnswer.current
@@ -642,12 +626,25 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   useEffect(() => {
     const onHidden = () => { if (document.hidden) stopCamera() }
     document.addEventListener('visibilitychange', onHidden)
+    // Synced rows from earlier days are already in the sheet (see รายการอะไหล่): drop them from this phone.
+    const keep = rowsRef.current.filter(row => !row.synced || bangkokDate(row.scannedAt) >= tripDate)
+    if (keep.length !== rowsRef.current.length) { try { saveRows(keep) } catch { /* optional */ } }
+    // Is this trip already confirmed (by this or another phone)?
+    let alive = true
+    void fetchTrip(token, route, tripDate).then(result => {
+      if (!alive) return
+      if (result.status === 401) { onSessionExpired(); return }
+      if (result.trip) setTrip(result.trip)
+    })
     return () => {
+      alive = false
       document.removeEventListener('visibilitychange', onHidden)
       stopCamera()
       releaseWorker(workerRef.current)
       workerRef.current = null
     }
+    // Runs once per page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   function saveRows(next: TestRow[]) {
@@ -724,7 +721,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     return fallback
   }
 
-  // Continuous scan: find label -> OCR Dealer + Part No. -> ask if already scanned in this route -> save.
+  // Continuous scan: find label -> OCR Dealer + Part No. -> ask if already scanned in this trip -> save.
   async function runLoop(id: number) {
     const active = () => id === loopId.current
     const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms))
@@ -793,7 +790,8 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       // Same label still in view: never count or ask again.
       if (key === lastKey && (!armed || Date.now() - lastSeenAt < sameLabelHoldMs)) { lastSeenAt = Date.now(); continue }
       const scanRoute = routeRef.current
-      const already = rowsRef.current.filter(row => row.route === scanRoute && row.dealerCode === reading.dealerCode && row.partNo === reading.partNo).length
+      const already = rowsRef.current.filter(row => row.route === scanRoute && bangkokDate(row.scannedAt) === tripDate &&
+        row.dealerCode === reading.dealerCode && row.partNo === reading.partNo).length
       armed = false
       lastKey = key
       if (already > 0) {
@@ -811,17 +809,18 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         scannedAt: new Date().toISOString(), synced: false, route: scanRoute }
       try { saveRows([...rowsRef.current, row]) } catch { setStatus('บันทึกในเครื่องไม่ได้'); continue }
       lastSeenAt = Date.now()
-      setLast(row)
-      setStatus('บันทึกแล้ว')
+      setStatus(`บันทึกแล้ว ${row.dealerCode} | ${row.partNo}`)
       signal('ok')
     }
   }
 
   async function startCamera() {
-    if (streamRef.current || !route) return
+    if (streamRef.current || !route || locked || busy) return
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) { setStatus('ต้องเปิดผ่าน HTTPS'); return }
     // Unlock sounds during this tap.
     unlockSounds()
+    setEditing(false)
+    setSelected([])
     const id = ++loopId.current
     setStatus('กำลังเปิดกล้อง…')
     try {
@@ -864,65 +863,102 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id])
   }
 
+  // Only rows not yet sent can be deleted here: sent rows are in the sheet.
   function deleteSelected() {
     if (syncBusy.current || !selected.length) return
     const chosen = new Set(selected)
-    const unsent = rowsRef.current.filter(row => chosen.has(row.id) && !row.synced).length
-    const warn = unsent ? `\nมี ${unsent} รายการที่ยังไม่ได้ส่ง จะไม่ถูกส่งไปชีต` : ''
-    if (!window.confirm(`ลบ ${chosen.size} รายการที่เลือก?${warn}`)) return
-    saveRows(rowsRef.current.filter(row => !chosen.has(row.id)))
+    if (!window.confirm(`ลบ ${chosen.size} รายการที่ยังไม่ได้ส่ง?`)) return
+    saveRows(rowsRef.current.filter(row => !(chosen.has(row.id) && !row.synced)))
     setSelected([])
   }
 
-  function clearSynced() {
-    if (syncBusy.current || !syncedCount) return
-    if (!window.confirm(`ล้าง ${syncedCount} รายการที่ส่งแล้วออกจากเครื่องนี้? (ข้อมูลในชีตยังอยู่)`)) return
-    const keep = rowsRef.current.filter(row => !row.synced)
-    saveRows(keep)
-    setSelected(current => current.filter(id => keep.some(row => row.id === id)))
+  // Send one batch (max 100) of unsent rows.
+  async function syncBatch(): Promise<SyncResult> {
+    const batch = rowsRef.current.filter(row => !row.synced).slice(0, 100)
+    if (!batch.length) return { ok: true, sent: 0, locked: 0, message: '' }
+    let response: Response
+    try {
+      response = await fetch(`${apiBase}/api/loading-ocr-sync`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ rows: batch.map(({ id, partNo, dealerCode, scannedAt, route, stickerNo }) => ({ id, partNo, dealerCode, scannedAt, route: route ?? '', stickerNo: stickerNo ?? '' })) }),
+        signal: AbortSignal.timeout(90000),
+      })
+    } catch {
+      return { ok: false, sent: 0, locked: 0, message: 'เชื่อมต่อ API ไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่' }
+    }
+    const data: { acceptedIds?: unknown; lockedIds?: unknown; error?: unknown; detail?: unknown } = await response.json().catch(() => ({}))
+    if (response.status === 401) return { ok: false, sent: 0, locked: 0, expired: true, message: 'เซสชันหมดอายุ รายการยังอยู่ในเครื่อง กรุณาเข้าสู่ระบบใหม่' }
+    if (!response.ok) {
+      const code = typeof data.detail === 'string' && data.detail ? data.detail : typeof data.error === 'string' ? data.error : ''
+      if (response.status === 409) return { ok: false, sent: 0, locked: 0, message: 'รายการซ้ำกับในชีตแต่ข้อมูลไม่ตรงกัน' }
+      return { ok: false, sent: 0, locked: 0, message: `${syncErrors[code.split(':')[0]] ?? 'ส่งไม่สำเร็จ'} [${response.status}${code ? ' ' + code : ''}]` }
+    }
+    if (!Array.isArray(data.acceptedIds)) return { ok: false, sent: 0, locked: 0, message: 'API ไม่ยืนยันรายการ' }
+    const ids = new Set(data.acceptedIds)
+    const lockedIds = new Set(Array.isArray(data.lockedIds) ? data.lockedIds : [])
+    saveRows(rowsRef.current.map(row => ids.has(row.id) ? { ...row, synced: true, locked: undefined } : lockedIds.has(row.id) ? { ...row, locked: true } : row))
+    return { ok: true, sent: batch.filter(row => ids.has(row.id)).length, locked: lockedIds.size, message: '' }
   }
 
-  async function syncRows() {
-    if (!apiBase || syncBusy.current) return
-    const batch = rowsRef.current.filter(row => !row.synced).slice(0, 100)
-    if (!batch.length) return
+  // Send everything pending, batch by batch, until nothing more can be sent.
+  async function syncAll(): Promise<SyncResult> {
+    if (!apiBase) return { ok: false, sent: 0, locked: 0, message: 'ยังไม่ได้ตั้งค่า VITE_SCANEX_API_URL' }
+    if (syncBusy.current) return { ok: false, sent: 0, locked: 0, message: 'กำลังส่งอยู่' }
     syncBusy.current = true
-    setSyncing(true)
-    setSyncStatus('กำลังส่ง… (ครั้งแรกอาจใช้เวลาเกือบ 1 นาที)')
+    let sent = 0, lockedCount = 0
     try {
-      let response: Response
-      try {
-        response = await fetch(`${apiBase}/api/loading-ocr-sync`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ rows: batch.map(({ id, partNo, dealerCode, scannedAt, route, stickerNo }) => ({ id, partNo, dealerCode, scannedAt, route: route ?? '', stickerNo: stickerNo ?? '' })) }),
-          signal: AbortSignal.timeout(90000),
-        })
-      } catch {
-        throw new Error('เชื่อมต่อ API ไม่ได้ (ตรวจ VITE_SCANEX_API_URL และ SCANEX_ORIGIN)')
+      for (let round = 0; round < 30; round++) {
+        const result = await syncBatch()
+        if (!result.ok) return { ...result, sent }
+        sent += result.sent
+        lockedCount = result.locked
+        if (!result.sent) break
       }
-      const data: { acceptedIds?: unknown; error?: unknown; detail?: unknown } = await response.json().catch(() => ({}))
-      if (response.status === 401) {
-        setSyncStatus('เซสชันหมดอายุ รายการยังอยู่ในเครื่อง กรุณาเข้าสู่ระบบใหม่แล้วกด Sync')
-        onSessionExpired()
-        return
-      }
-      if (!response.ok) {
-        const code = typeof data.detail === 'string' && data.detail ? data.detail : typeof data.error === 'string' ? data.error : ''
-        const base = code.split(':')[0]
-        if (response.status === 409) throw new Error('รายการซ้ำกับในชีตแต่ข้อมูลไม่ตรงกัน')
-        throw new Error(`${syncErrors[base] ?? 'ส่งไม่สำเร็จ'} [${response.status}${code ? ' ' + code : ''}]`)
-      }
-      if (!Array.isArray(data.acceptedIds)) throw new Error('API ไม่ยืนยันรายการ')
-      const ids = new Set(data.acceptedIds)
-      const next = rowsRef.current.map(row => ids.has(row.id) ? { ...row, synced: true } : row)
-      saveRows(next)
-      setSyncStatus(`ส่งแล้ว ${batch.filter(row => ids.has(row.id)).length} รายการ`)
-    } catch (error) {
-      setSyncStatus(error instanceof Error ? error.message : 'ส่งไม่สำเร็จ')
-    } finally {
-      syncBusy.current = false
-      setSyncing(false)
+      return { ok: true, sent, locked: lockedCount, message: '' }
+    } finally { syncBusy.current = false }
+  }
+
+  // ยืนยันขึ้นอะไหล่ครบ: send pending rows, show the sheet's count per dealer, then lock the trip.
+  async function startConfirm() {
+    if (busy || locked) return
+    stopCamera()
+    setEditing(false)
+    setSelected([])
+    setMessage('')
+    setStage('syncing')
+    const synced = await syncAll()
+    if (synced.expired) { setStage('idle'); onSessionExpired(); return }
+    if (!synced.ok) { setStage('idle'); setMessage(synced.message); return }
+    const left = rowsRef.current.filter(row => isThisTrip(row) && !row.synced).length
+    if (left) { setStage('idle'); setMessage(`ยังส่งข้อมูลไม่ครบ ${left} รายการ${synced.locked ? ' (เที่ยวถูกล็อกแล้ว)' : ''}`); return }
+    const result = await fetchTrip(token, route, tripDate)
+    if (result.status === 401) { setStage('idle'); onSessionExpired(); return }
+    if (!result.trip) { setStage('idle'); setMessage(tripErrors[result.error] ?? 'โหลดข้อมูลเที่ยวไม่สำเร็จ'); return }
+    setTrip(result.trip)
+    if (result.trip.status === 'CONFIRMED') { setStage('idle'); return }
+    if (!result.trip.items.length) { setStage('idle'); setMessage(tripErrors.trip_empty); return }
+    setReview(result.trip.items)
+    setStage('review')
+  }
+
+  async function finishConfirm() {
+    if (stage !== 'review' || !review) return
+    setStage('saving')
+    const result = await confirmTrip(token, route, tripDate, review.length)
+    if (result.status === 401) { setStage('idle'); setReview(null); onSessionExpired(); return }
+    if (result.error === 'trip_changed' && result.trip) {
+      // Another phone added items: show the new numbers and ask again.
+      setReview(result.trip.items)
+      setMessage(tripErrors.trip_changed)
+      setStage('review')
+      return
     }
+    if (result.error || !result.trip) { setStage('idle'); setReview(null); setMessage(tripErrors[result.error] ?? 'ยืนยันไม่สำเร็จ ลองใหม่อีกครั้ง'); return }
+    setTrip(result.trip)
+    setReview(null)
+    setStage('idle')
+    setMessage('')
+    signal('ok')
   }
 
   const flashStyle = flash === 'ok'
@@ -932,60 +968,99 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       : flash === 'err'
         ? { background: 'rgba(220,38,38,.55)', color: '#fff' }
         : { background: 'rgba(0,0,0,0)', color: 'transparent' }
+  const reviewGroups = review ? groupByDealer(review) : []
+  const byOthers = trip && review ? review.length - review.filter(item => tripRows.some(row => row.synced && row.dealerCode === item.dealerCode && row.partNo === item.partNo && row.scannedAt === item.scannedAt)).length : 0
 
   return (
-    <main className="scanex-loading" lang="th">
-      <button type="button" className="scanex-loading__back" onClick={() => { stopCamera(); onBack() }}>กลับเมนู</button>
-      <h1>สแกนขึ้นอะไหล่</h1>
-      <p style={{ fontSize: '1.1rem', margin: '8px 0 12px' }}>Route <strong>{route}</strong></p>
-      <div className="scanex-loading__stage" hidden={!scanning}>
-        <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
-        <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
-        <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ซ้ำ?' : flash === 'err' ? '✕' : '✓'}</div>
+    <main className="scanex-loading scanex-load" lang="th">
+      {/* Pinned top: back, title, Route + date, camera, status and scan buttons. */}
+      <div className="scanex-load__top">
+        <header className="scanex-load__bar">
+          <button type="button" className="scanex-load__back" onClick={() => { stopCamera(); onBack() }}>← เมนู</button>
+          <h1>สแกนขึ้นอะไหล่</h1>
+          <span className="scanex-chip">{route} · {thaiDate(tripDate)}</span>
+        </header>
+        {locked
+          ? <p className="scanex-load__locked" role="status">✓ ยืนยันขึ้นอะไหล่ครบแล้ว{trip?.confirmedBy ? ` · ${trip.confirmedBy}` : ''}{trip?.confirmedAt ? ` · ${thaiTime(trip.confirmedAt)}` : ''}<br /><small>เที่ยวนี้ถูกล็อก หากต้องแก้ไขให้หัวหน้าปลดล็อกในชีต TRIPS</small></p>
+          : <>
+            <div className="scanex-loading__stage" hidden={!scanning}>
+              <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
+              <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
+              <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ซ้ำ?' : flash === 'err' ? '✕' : '✓'}</div>
+            </div>
+            <p className="scanex-load__status" role="status" aria-live="polite">{status || 'กด เริ่มสแกน แล้วเล็งฉลากให้อยู่ในกรอบ'}</p>
+            {repeat && <div role="alertdialog" aria-labelledby="scanex-repeat" className="scanex-load__repeat">
+              <p id="scanex-repeat">พบอะไหล่ซ้ำ<br />{repeat.dealerCode} | {repeat.partNo}<br />
+                <span>สแกนไปแล้ว {repeat.count} ชิ้นในเที่ยวนี้</span></p>
+              <div className="scanex-load__row">
+                <button type="button" onClick={() => answerRepeat(true)}>นับเพิ่ม</button>
+                <button type="button" className="scanex-load__danger" onClick={() => answerRepeat(false)}>ไม่นับ</button>
+              </div>
+            </div>}
+            {scanning
+              ? <div className="scanex-load__row">
+                  <button type="button" style={{ flex: 2 }} onClick={stopCamera}>หยุดสแกน</button>
+                  {torchAvailable && <button type="button" style={{ flex: 1 }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
+                </div>
+              : <button type="button" disabled={busy} onClick={() => void startCamera()}>เริ่มสแกน</button>}
+          </>}
       </div>
-      <p className="scanex-loading__status" role="status" aria-live="polite">{status}</p>
-      {scanning
-        ? <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" style={{ flex: 2 }} onClick={stopCamera}>หยุดสแกน</button>
-            {torchAvailable && <button type="button" style={{ flex: 1 }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
+
+      {/* Scrolling middle: summary and this trip's items grouped by dealer. */}
+      <section className="scanex-load__body" aria-label="รายการของเที่ยวนี้">
+        <div className="scanex-load__sum" aria-live="polite">
+          <div><b>{tripRows.length}</b><span>ชิ้นที่ขึ้น</span></div>
+          <div><b>{groups.length}</b><span>ร้าน</span></div>
+          <div className={tripPending ? 'is-wait' : ''}><b>{tripPending}</b><span>รอส่งข้อมูล</span></div>
+        </div>
+        <div className="scanex-load__listhead">
+          <h2>รายการตามร้าน</h2>
+          {!locked && tripPending > 0 && !scanning && <button type="button" className="scanex-load__link" disabled={busy}
+            onClick={() => { setEditing(!editing); setSelected([]) }}>{editing ? 'เสร็จ' : 'แก้ไขรายการ'}</button>}
+        </div>
+        {editing && <div className="scanex-load__row">
+          <button type="button" className="scanex-load__danger" disabled={!selected.length} onClick={deleteSelected}>ลบที่เลือก ({selected.length})</button>
+        </div>}
+        {!tripRows.length && <p className="scanex-load__empty">ยังไม่มีรายการในเครื่องนี้</p>}
+        {groups.map(group => <details key={group.dealerCode} className="scanex-group" open>
+          <summary><span>{group.dealerCode}</span><span>{group.items.length} ชิ้น</span></summary>
+          <ul>
+            {[...group.items].reverse().map(row => <li key={row.id}>
+              {editing && !row.synced && <input type="checkbox" checked={selected.includes(row.id)} onChange={() => toggle(row.id)} aria-label={`เลือก ${row.partNo}`} />}
+              <span className="scanex-group__part">{row.partNo}</span>
+              <span className="scanex-group__time">{thaiTime(row.scannedAt)}</span>
+              <span className={row.synced ? 'scanex-tag is-ok' : row.locked ? 'scanex-tag is-bad' : 'scanex-tag is-wait'}>{row.synced ? 'ส่งแล้ว' : row.locked ? 'ถูกล็อก' : 'รอส่ง'}</span>
+            </li>)}
+          </ul>
+        </details>)}
+        {otherPending > 0 && <p className="scanex-load__note">มีรายการรอส่งจาก Route/วันอื่น {otherPending} รายการ ระบบจะส่งให้พร้อมกันตอนยืนยัน</p>}
+      </section>
+
+      {/* Pinned bottom: confirm. */}
+      <footer className="scanex-load__foot">
+        {message && <p className="scanex-load__msg" role="alert">{message}</p>}
+        {locked
+          ? <p className="scanex-load__done">✓ เที่ยวนี้ยืนยันแล้ว {trip?.items.length ?? 0} ชิ้น</p>
+          : <button type="button" className="scanex-load__confirm" disabled={busy || (!tripRows.length && !pending)} onClick={() => void startConfirm()}>
+              {stage === 'syncing' ? 'กำลังส่งข้อมูล…' : stage === 'saving' ? 'กำลังยืนยัน…' : 'ยืนยันขึ้นอะไหล่ครบ'}</button>}
+        {!locked && <small>ระบบจะส่งรายการที่รอส่งให้ก่อนยืนยัน</small>}
+      </footer>
+
+      {(stage === 'review' || stage === 'saving') && review && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-confirm-title">
+        <div className="scanex-modal__box">
+          <h2 id="scanex-confirm-title">ยืนยันขึ้นอะไหล่ครบ?</h2>
+          <p className="scanex-modal__sub">Route {route} · {thaiDate(tripDate)} · ตรวจจำนวนให้ตรงกับของบนรถ</p>
+          <table><tbody>
+            {reviewGroups.map(group => <tr key={group.dealerCode}><td>{group.dealerCode}</td><td>{group.items.length} ชิ้น</td></tr>)}
+          </tbody></table>
+          <p className="scanex-modal__total">รวม {review.length} ชิ้น · {reviewGroups.length} ร้าน{byOthers > 0 ? ` (รวมจากเครื่องอื่น ${byOthers} ชิ้น)` : ''}</p>
+          {message && <p className="scanex-load__msg">{message}</p>}
+          <div className="scanex-load__row">
+            <button type="button" className="scanex-load__ghost" disabled={stage === 'saving'} onClick={() => { setReview(null); setStage('idle'); setMessage('') }}>กลับไปตรวจ</button>
+            <button type="button" className="scanex-load__confirm" disabled={stage === 'saving'} onClick={() => void finishConfirm()}>{stage === 'saving' ? 'กำลังยืนยัน…' : 'ยืนยัน'}</button>
           </div>
-        : <button type="button" onClick={() => void startCamera()}>เริ่มสแกน</button>}
-      {repeat && <div role="alertdialog" aria-labelledby="scanex-repeat" style={{ margin: '12px 0', padding: 14, borderRadius: 14, background: '#4a3312', border: '2px solid #e0a33a' }}>
-        <p id="scanex-repeat" style={{ margin: '0 0 10px', fontWeight: 700 }}>
-          พบอะไหล่ซ้ำ<br />{repeat.dealerCode} | {repeat.partNo}<br />
-          <span style={{ fontWeight: 400 }}>สแกนไปแล้ว {repeat.count} ชิ้นใน Route นี้</span>
-        </p>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" style={{ flex: 1 }} onClick={() => answerRepeat(true)}>นับเพิ่ม</button>
-          <button type="button" style={{ flex: 1, background: '#5a1f2b', color: '#ffd9df', borderColor: '#a8475a' }} onClick={() => answerRepeat(false)}>ไม่นับ</button>
         </div>
       </div>}
-      {last && <p style={{ fontWeight: 700, fontSize: '1.1rem', margin: '12px 0' }}>ล่าสุด: {last.route} | {last.dealerCode} | {last.partNo}</p>}
-
-      <section aria-label="รายการที่สแกน" style={{ marginTop: 16 }}>
-        <h2>รายการ ({rows.length}) · รอส่ง {pending}</h2>
-        {!apiBase && <p>ยังไม่ได้ตั้งค่า VITE_SCANEX_API_URL</p>}
-        <button type="button" disabled={!apiBase || !pending || syncing} onClick={() => void syncRows()}>{syncing ? 'กำลังส่ง…' : `Sync (${pending})`}</button>
-        {syncStatus && <p role="status">{syncStatus}</p>}
-        <div style={{ display: 'flex', gap: 8, margin: '10px 0', flexWrap: 'wrap' }}>
-          <button type="button" style={{ flex: 1, minWidth: 130 }} disabled={!rows.length || syncing}
-            onClick={() => setSelected(selected.length === rows.length ? [] : rows.map(row => row.id))}>
-            {selected.length === rows.length && rows.length ? 'ยกเลิกเลือก' : 'เลือกทั้งหมด'}</button>
-          <button type="button" style={{ flex: 1, minWidth: 130, background: '#5a1f2b', color: '#ffd9df', borderColor: '#a8475a' }}
-            disabled={!selected.length || syncing} onClick={deleteSelected}>ลบที่เลือก ({selected.length})</button>
-          <button type="button" style={{ flex: 1, minWidth: 130, background: '#3b2f12', color: '#ffe8b0', borderColor: '#a8873a' }}
-            disabled={!syncedCount || syncing} onClick={clearSynced}>ล้างที่ส่งแล้ว ({syncedCount})</button>
-        </div>
-        <ol style={{ listStyle: 'none', padding: 0, margin: 0 }}>
-          {[...rows].reverse().map(row => <li key={row.id}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 4px', borderBottom: '1px solid #24405e', overflowWrap: 'anywhere' }}>
-              <input type="checkbox" checked={selected.includes(row.id)} onChange={() => toggle(row.id)} style={{ width: 22, height: 22, flex: 'none' }} />
-              <span style={{ flex: 1 }}>{row.route || '-'} | {row.dealerCode} | {row.partNo}</span>
-              <span style={{ fontSize: '.8rem', color: row.synced ? '#6ee7a8' : '#f3c46b' }}>{row.synced ? 'ส่งแล้ว' : 'รอส่ง'}</span>
-            </label>
-          </li>)}
-        </ol>
-      </section>
     </main>
   )
 }

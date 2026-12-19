@@ -42,6 +42,8 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   const [flash, setFlash] = useState<Flash>('')
   const [torchAvailable, setTorchAvailable] = useState(false)
   const [torchOn, setTorchOn] = useState(false)
+  // Shop confirmation: 'saving' while sending, 'done' when the sheet has every piece of this dealer.
+  const [shopConfirm, setShopConfirm] = useState<'' | 'saving' | 'done'>('')
   // Refs read by the scan loop and the background sync.
   const infoRef = useRef(info); infoRef.current = info
   const queueRef = useRef(queue)
@@ -313,8 +315,35 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
       setTorchOn(next)
     } catch { setTorchAvailable(false) }
   }
+  // ยืนยันส่งครบร้านนี้: send everything, then check the sheet has every piece of this dealer.
+  async function confirmShop() {
+    const h = hereRef.current
+    if (!h || shopConfirm === 'saving') return
+    stopCamera()
+    setShopConfirm('saving')
+    setSyncMsg('')
+    // Wait for a background send already running, then send what is left.
+    for (let i = 0; i < 150 && syncBusy.current; i++) await new Promise(resolve => window.setTimeout(resolve, 200))
+    await syncNow()
+    if (!aliveRef.current) return
+    const day = dateRef.current
+    const left = queueRef.current.rows.filter(r => r.route === route && r.date === day && r.dealerCode === h.dealerCode && !r.synced && !r.rejected).length
+    // Count from the sheet only (not this phone's queue).
+    const sheet = counts(infoRef.current, { checkins: [], rows: [] }, day)
+    let need = 0, have = 0
+    sheet.loaded.forEach((n, k) => { if (k.startsWith(`${h.dealerCode}|`)) { need += n; have += Math.min(n, sheet.done.get(k) ?? 0) } })
+    if (left || !need || have < need) {
+      setShopConfirm('')
+      playSound('err')
+      setSyncMsg(left ? `ยังส่งข้อมูลไม่ครบ ${left} รายการ ตรวจอินเทอร์เน็ตแล้วกดยืนยันอีกครั้ง` : `ในชีตยังไม่ครบ ${have}/${need} ชิ้น`)
+      return
+    }
+    setShopConfirm('done')
+    playSound('ok')
+  }
   function leaveDealer() {
     stopCamera()
+    setShopConfirm('')
     setHere(null)
     setMode('home')
     setStatus('')
@@ -387,9 +416,19 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
         </section>
         <footer className="scanex-load__foot">
           {syncMsg && <p className="scanex-load__msg" role="alert">{syncMsg}</p>}
-          <button type="button" className="scanex-load__confirm" onClick={leaveDealer}>{shopDone ? '✓ จบร้านนี้' : 'จบร้านนี้ / ไปร้านถัดไป'}</button>
+          {shopDone
+            ? <button type="button" className="scanex-load__confirm" disabled={shopConfirm === 'saving'} onClick={() => void confirmShop()}>{shopConfirm === 'saving' ? 'กำลังยืนยัน…' : 'ยืนยันส่งครบร้านนี้'}</button>
+            : <button type="button" className="scanex-load__ghost" onClick={leaveDealer}>ออกจากร้านนี้ (ยังส่งไม่ครบ)</button>}
           <small>{syncing ? 'กำลังส่งข้อมูล…' : waiting ? `รอส่งข้อมูล ${waiting} รายการ (ส่งอัตโนมัติเมื่อมีอินเทอร์เน็ต)` : 'ส่งข้อมูลครบแล้ว'}</small>
         </footer>
+        {shopConfirm === 'done' && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-shop-done">
+          <div className="scanex-modal__box">
+            <h2 id="scanex-shop-done">✓ ส่งครบร้าน {here.dealerCode}</h2>
+            <p className="scanex-modal__sub">{d?.name ? `${d.name} · ` : ''}{d?.need ?? 0} ชิ้น · บันทึกในชีตแล้ว</p>
+            <p className="scanex-modal__total">ทั้ง Route ส่งแล้ว {totalDone}/{totalLoaded} ชิ้น{allDone ? ' · ครบทั้งเที่ยว' : ''}</p>
+            <button type="button" className="scanex-load__confirm" onClick={leaveDealer}>{allDone ? 'กลับหน้ารวม' : 'ไปร้านถัดไป'}</button>
+          </div>
+        </div>}
       </main>
     )
   }

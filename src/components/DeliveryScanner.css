@@ -1,0 +1,12 @@
+/* Delivery page: reuses LoadingScanner.css layout; only the extra pieces are here. */
+.scanex-deliver__name { margin: 0; color: #b7c9df; font-size: .88rem; }
+.scanex-deliver__bar { height: 10px; margin: 10px 0 4px; border-radius: 999px; background: #1b3352; overflow: hidden; }
+.scanex-deliver__bar span { display: block; height: 100%; border-radius: inherit; background: #22c55e; transition: width .3s; }
+.scanex-deliver__checkin { display: grid; gap: 8px; margin: 12px 0; padding: 12px; border: 1px solid #3a78f3; border-radius: 14px; background: #0c2449; }
+.scanex-deliver__checkin h2 { margin: 0; font-size: 1rem; }
+.scanex-deliver__notice { margin: 0; color: #fde68a; font-size: .88rem; }
+.scanex-deliver__warn { margin: 0 12px 6px; color: #f3c46b; font-size: .8rem; }
+.scanex-deliver__parts { list-style: none; margin: 10px 0 0; padding: 0; }
+.scanex-deliver__parts li { display: flex; align-items: center; gap: 10px; padding: 10px 4px; border-top: 1px solid #24405e; overflow-wrap: anywhere; }
+.scanex-deliver__parts li.is-done { opacity: .6; }
+.scanex-load__sum .is-ok b { color: #4ade80; }

@@ -1,0 +1,449 @@
+import { useEffect, useRef, useState } from 'react'
+import type { Worker } from 'tesseract.js'
+import './LoadingScanner.css'
+import './DeliveryScanner.css'
+import DealerQrScanner from './DealerQrScanner'
+import { cameraError, cameraHeight, cameraWidth, createOcrWorker, readFrame, releaseWorker, type Reading } from '../ocr'
+import { playSound, unlockSounds, type Sound } from '../sound'
+import { bangkokDate, thaiDate, thaiTime } from '../trip'
+import {
+  deliveryErrors, distanceM, fetchDelivery, getPosition, gpsErrors, loadQueue, rejectText, saveQueue, sendDelivery,
+  type Checkin, type CheckinMethod, type DeliveryInfo, type DeliveryQueue, type DeliveryRow,
+} from '../delivery'
+type Mode = 'home' | 'qr' | 'scan'
+type Here = { dealerCode: string; checkinId: string; method: CheckinMethod; at: string }
+type Flash = '' | Sound
+// Same label still in view within this time is not counted again (same as the loading page).
+const sameLabelHoldMs = 4000
+const methodText: Record<CheckinMethod, string> = { QR: 'QR', GPS: 'GPS', GPS_OUT: 'GPS นอกรัศมี' }
+function keyOf(dealerCode: string, partNo: string) { return `${dealerCode}|${partNo}` }
+function addDays(day: string, days: number) {
+  const d = new Date(`${day}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + days)
+  return d.toISOString().slice(0, 10)
+}
+export default function DeliveryScanner({ route, token, onBack, onSessionExpired }: { route: string; token: string; onBack: () => void; onSessionExpired: () => void }) {
+  const today = bangkokDate()
+  const minDate = addDays(today, -2)
+  const [date, setDate] = useState(today)
+  const [info, setInfo] = useState<DeliveryInfo | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [reload, setReload] = useState(0)
+  const [queue, setQueue] = useState<DeliveryQueue>(loadQueue)
+  const [mode, setMode] = useState<Mode>('home')
+  const [here, setHere] = useState<Here | null>(null)
+  const [gpsBusy, setGpsBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [syncMsg, setSyncMsg] = useState('')
+  const [syncing, setSyncing] = useState(false)
+  const [scanning, setScanning] = useState(false)
+  const [status, setStatus] = useState('')
+  const [flash, setFlash] = useState<Flash>('')
+  const [torchAvailable, setTorchAvailable] = useState(false)
+  const [torchOn, setTorchOn] = useState(false)
+  // Refs read by the scan loop and the background sync.
+  const infoRef = useRef(info); infoRef.current = info
+  const queueRef = useRef(queue)
+  const hereRef = useRef(here); hereRef.current = here
+  const dateRef = useRef(date); dateRef.current = date
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const guideRef = useRef<HTMLDivElement>(null)
+  const streamRef = useRef<MediaStream | null>(null)
+  const workerRef = useRef<Worker | null>(null)
+  const loopId = useRef(0)
+  const syncBusy = useRef(false)
+  const syncAgain = useRef(false)
+  const aliveRef = useRef(true)
+  function writeQueue(next: DeliveryQueue) {
+    queueRef.current = next
+    setQueue(next)
+    try { saveQueue(next) } catch { setSyncMsg('บันทึกในเครื่องไม่ได้ (หน่วยความจำเต็ม?)') }
+  }
+  const inTrip = (x: { route: string; date: string }) => x.route === route && x.date === date
+  // Delivered = sheet + this phone's unsent rows (not refused).
+  function counts(src: DeliveryInfo | null, q: DeliveryQueue, day: string) {
+    const loaded = new Map<string, number>(), done = new Map<string, number>()
+    for (const c of src?.loaded ?? []) loaded.set(keyOf(c.dealerCode, c.partNo), c.count)
+    for (const c of src?.delivered ?? []) done.set(keyOf(c.dealerCode, c.partNo), c.count)
+    for (const r of q.rows) if (r.route === route && r.date === day && !r.synced && !r.rejected) done.set(keyOf(r.dealerCode, r.partNo), (done.get(keyOf(r.dealerCode, r.partNo)) ?? 0) + 1)
+    return { loaded, done }
+  }
+  // ---- Load trip ----
+  useEffect(() => {
+    let alive = true
+    setLoading(true)
+    setError('')
+    void fetchDelivery(token, route, date).then(result => {
+      if (!alive) return
+      setLoading(false)
+      if (result.status === 401) { onSessionExpired(); return }
+      if (result.info) setInfo(result.info)
+      else { setInfo(null); setError(deliveryErrors[result.error] ?? 'โหลดข้อมูลเที่ยวไม่สำเร็จ') }
+      // Something from an earlier visit still waiting: send it now.
+      if (result.info) void syncNow()
+    })
+    return () => { alive = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [date, reload])
+  useEffect(() => {
+    aliveRef.current = true
+    // Drop sent items older than the oldest allowed trip date.
+    const q = queueRef.current
+    const keep = { checkins: q.checkins.filter(c => !c.synced || c.date >= minDate), rows: q.rows.filter(r => (!r.synced && !r.rejected) || r.date >= minDate) }
+    if (keep.checkins.length !== q.checkins.length || keep.rows.length !== q.rows.length) writeQueue(keep)
+    const onHidden = () => { if (document.hidden) stopCamera() }
+    document.addEventListener('visibilitychange', onHidden)
+    return () => {
+      aliveRef.current = false
+      document.removeEventListener('visibilitychange', onHidden)
+      stopCamera()
+      releaseWorker(workerRef.current)
+      workerRef.current = null
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  // ---- Send check-ins and deliveries of this trip ----
+  async function syncNow() {
+    if (syncBusy.current) { syncAgain.current = true; return }
+    syncBusy.current = true
+    setSyncing(true)
+    try {
+      for (let round = 0; round < 20; round++) {
+        syncAgain.current = false
+        const day = dateRef.current
+        const q = queueRef.current
+        const checkins = q.checkins.filter(c => !c.synced && c.route === route && c.date === day).slice(0, 50)
+        const rows = q.rows.filter(r => !r.synced && !r.rejected && r.route === route && r.date === day).slice(0, 100)
+        if (!checkins.length && !rows.length) break
+        const res = await sendDelivery(token, route, day, checkins, rows)
+        if (!aliveRef.current) return
+        if (res.status === 401) { onSessionExpired(); return }
+        if (!res.info) {
+          setSyncMsg(`ส่งข้อมูลไม่สำเร็จ ข้อมูลยังอยู่ในเครื่อง${res.status === 0 ? ' (ไม่มีอินเทอร์เน็ต)' : ` [${res.status} ${res.error}]`}`)
+          break
+        }
+        const okRows = new Set(res.acceptedIds), okCheckins = new Set(res.checkinIds)
+        const refused = new Map(res.rejected.map(r => [r.id, r.reason]))
+        const now = queueRef.current
+        writeQueue({
+          checkins: now.checkins.map(c => okCheckins.has(c.id) ? { ...c, synced: true } : c),
+          rows: now.rows.map(r => okRows.has(r.id) ? { ...r, synced: true } : refused.has(r.id) ? { ...r, rejected: refused.get(r.id) } : r),
+        })
+        if (dateRef.current === day) setInfo(res.info)
+        if (refused.size) {
+          playSound('err')
+          setSyncMsg(`ระบบไม่รับ ${refused.size} รายการ: ${rejectText[[...refused.values()][0]] ?? 'ระบบไม่รับ'}`)
+        } else setSyncMsg('')
+        if (!okRows.size && !okCheckins.size && !refused.size) { setSyncMsg('ระบบไม่ยืนยันรายการ ลองใหม่อีกครั้ง'); break }
+      }
+    } finally {
+      syncBusy.current = false
+      if (aliveRef.current) setSyncing(false)
+    }
+    if (syncAgain.current && aliveRef.current) void syncNow()
+  }
+  // ---- Check-in ----
+  function addCheckin(c: Checkin) {
+    const q = queueRef.current
+    writeQueue({ ...q, checkins: [...q.checkins, c] })
+  }
+  function enterDealer(dealerCode: string, method: CheckinMethod, checkinId: string) {
+    setHere({ dealerCode, checkinId, method, at: new Date().toISOString() })
+    setNotice('')
+    setStatus('')
+    setMode('scan')
+  }
+  // QR is the main check-in. GPS is recorded at the same time (not blocking) to measure accuracy.
+  function onQrFound(dealerCode: string) {
+    const id = crypto.randomUUID()
+    const base: Checkin = { id, route, date, dealerCode, method: 'QR', checkedAt: new Date().toISOString(), synced: false }
+    enterDealer(dealerCode, 'QR', id)
+    void getPosition(10000).then(pos => {
+      addCheckin(pos.ok ? { ...base, lat: pos.lat, lng: pos.lng, accuracy: Math.round(pos.accuracy) } : base)
+      void syncNow()
+    })
+  }
+  // Backup: phone GPS must be inside radius_m of a dealer in this trip (DEALER_MASTER).
+  async function checkinByGps() {
+    if (gpsBusy || !info) return
+    unlockSounds()
+    const withCoords = info.dealers.filter(d => d.lat !== null && d.lng !== null)
+    if (!withCoords.length) { setNotice('ยังไม่มีพิกัดร้านของเที่ยวนี้ใน DEALER_MASTER ให้ใช้ QR ร้าน'); playSound('err'); return }
+    setGpsBusy(true)
+    setNotice('กำลังหาตำแหน่ง GPS…')
+    const pos = await getPosition(15000)
+    setGpsBusy(false)
+    if (!aliveRef.current) return
+    if (!pos.ok) { setNotice(gpsErrors[pos.error]); playSound('err'); return }
+    const near = withCoords.map(d => ({ d, m: distanceM(pos.lat, pos.lng, d.lat as number, d.lng as number) })).sort((a, b) => a.m - b.m)[0]
+    const accuracy = Math.round(pos.accuracy)
+    const id = crypto.randomUUID()
+    const inside = near.m <= near.d.radius
+    addCheckin({ id, route, date, dealerCode: near.d.dealerCode, method: inside ? 'GPS' : 'GPS_OUT', checkedAt: new Date().toISOString(), lat: pos.lat, lng: pos.lng, accuracy, synced: false })
+    void syncNow()
+    if (!inside) {
+      playSound('err')
+      setNotice(`ไม่อยู่ในรัศมีร้าน · ใกล้สุด ${near.d.dealerCode} ห่าง ${Math.round(near.m)} ม. (รัศมี ${near.d.radius} ม., GPS ±${accuracy} ม.) ให้ใช้ QR ร้าน`)
+      return
+    }
+    playSound('ok')
+    enterDealer(near.d.dealerCode, 'GPS', id)
+  }
+  // ---- Camera + OCR ----
+  function signal(kind: Sound) {
+    setFlash(kind)
+    window.setTimeout(() => setFlash(''), 700)
+    playSound(kind)
+  }
+  function stopCamera() {
+    loopId.current += 1
+    streamRef.current?.getTracks().forEach(track => track.stop())
+    streamRef.current = null
+    if (videoRef.current) videoRef.current.srcObject = null
+    setScanning(false)
+    setTorchAvailable(false)
+    setTorchOn(false)
+  }
+  // One confirmed reading: must be this dealer, loaded on the truck, and not yet fully delivered.
+  function handleReading(reading: Reading) {
+    const h = hereRef.current
+    if (!h) return
+    const day = dateRef.current
+    if (reading.dealerCode !== h.dealerCode) {
+      signal('err')
+      setStatus(`✕ ของร้าน ${reading.dealerCode} ไม่ใช่ร้านนี้ (${h.dealerCode})`)
+      return
+    }
+    const key = keyOf(reading.dealerCode, reading.partNo)
+    const { loaded, done } = counts(infoRef.current, queueRef.current, day)
+    const need = loaded.get(key) ?? 0, have = done.get(key) ?? 0
+    if (!need) { signal('err'); setStatus(`✕ ${reading.partNo} ไม่มีในรายการขึ้นรถของร้านนี้`); return }
+    if (have >= need) { signal('dup'); setStatus(`ส่งครบแล้ว ${reading.partNo} (${have}/${need})`); return }
+    const row: DeliveryRow = { id: crypto.randomUUID(), route, date: day, dealerCode: reading.dealerCode, partNo: reading.partNo, deliveredAt: new Date().toISOString(), checkinId: h.checkinId, synced: false }
+    const q = queueRef.current
+    writeQueue({ ...q, rows: [...q.rows, row] })
+    signal('ok')
+    setStatus(`✓ ส่งแล้ว ${reading.partNo} (${have + 1}/${need})`)
+    void syncNow()
+  }
+  // Same flow as the loading page: two frames must agree, and a label must leave the view before it counts again.
+  async function runLoop(id: number) {
+    const active = () => id === loopId.current
+    const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms))
+    let armed = true, emptyFrames = 0, lastKey = '', lastSeenAt = 0, pendingKey = ''
+    setStatus('กำลังโหลดตัวอ่าน…')
+    let worker: Worker
+    try {
+      if (!workerRef.current) workerRef.current = await createOcrWorker()
+      worker = workerRef.current
+    } catch {
+      if (active()) { setStatus('โหลดตัวอ่านไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วเปิดกล้องใหม่'); stopCamera() }
+      return
+    }
+    while (active()) {
+      await sleep(180)
+      const video = videoRef.current, guide = guideRef.current
+      if (!active() || !video || !guide || video.readyState < 2) continue
+      const frame = await readFrame(worker, video, guide, active, () => {
+        const go = armed || Date.now() - lastSeenAt >= 1500
+        if (go) setStatus('กำลังอ่าน…')
+        return go
+      })
+      if (!frame || !active()) return
+      if (frame.kind === 'empty') {
+        pendingKey = ''
+        if (++emptyFrames >= 6) armed = true
+        setStatus(armed ? 'เล็งฉลากให้อยู่ในกรอบ' : 'เลื่อนไปฉลากถัดไป')
+        continue
+      }
+      emptyFrames = 0
+      if (frame.kind === 'skip') continue
+      const { reading, confirmed } = frame
+      if (!reading || reading.conflict || !reading.dealerCode || !reading.partNo) { pendingKey = ''; continue }
+      if (confirmed) pendingKey = ''
+      const key = keyOf(reading.dealerCode, reading.partNo)
+      if (!confirmed && (key !== lastKey || armed)) {
+        if (pendingKey !== key) { pendingKey = key; setStatus('กำลังยืนยัน…'); continue }
+        pendingKey = ''
+      }
+      if (key === lastKey && (!armed || Date.now() - lastSeenAt < sameLabelHoldMs)) { lastSeenAt = Date.now(); continue }
+      armed = false
+      lastKey = key
+      lastSeenAt = Date.now()
+      handleReading(reading)
+    }
+  }
+  async function startCamera() {
+    if (streamRef.current || !here) return
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) { setStatus('ต้องเปิดผ่าน HTTPS'); return }
+    unlockSounds()
+    const id = ++loopId.current
+    setStatus('กำลังเปิดกล้อง…')
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: cameraWidth }, height: { ideal: cameraHeight } },
+      })
+      const video = videoRef.current
+      if (id !== loopId.current || !video) { stream.getTracks().forEach(track => track.stop()); return }
+      streamRef.current = stream
+      const track = stream.getVideoTracks()[0]
+      const caps = (track?.getCapabilities?.() ?? {}) as MediaTrackCapabilities & { focusMode?: string[]; torch?: boolean }
+      if (caps.focusMode?.includes('continuous')) {
+        void track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] } as unknown as MediaTrackConstraints).catch(() => undefined)
+      }
+      setTorchAvailable(Boolean(caps.torch))
+      video.srcObject = stream
+      setScanning(true)
+      await video.play()
+      void runLoop(id)
+    } catch (err) {
+      if (id !== loopId.current) return
+      stopCamera()
+      setStatus(cameraError(err))
+    }
+  }
+  async function toggleTorch() {
+    const track = streamRef.current?.getVideoTracks()[0]
+    if (!track) return
+    const next = !torchOn
+    try {
+      await track.applyConstraints({ advanced: [{ torch: next }] } as unknown as MediaTrackConstraints)
+      setTorchOn(next)
+    } catch { setTorchAvailable(false) }
+  }
+  function leaveDealer() {
+    stopCamera()
+    setHere(null)
+    setMode('home')
+    setStatus('')
+    void syncNow()
+  }
+  // ---- View ----
+  const { loaded, done } = counts(info, queue, date)
+  let totalLoaded = 0, totalDone = 0
+  loaded.forEach((n, k) => { totalLoaded += n; totalDone += Math.min(n, done.get(k) ?? 0) })
+  const dealers = (info?.dealers ?? []).map(d => {
+    const parts = [...loaded].filter(([k]) => k.startsWith(`${d.dealerCode}|`)).map(([k, n]) => ({ partNo: k.split('|')[1], need: n, have: Math.min(n, done.get(k) ?? 0) }))
+    const need = parts.reduce((s, p) => s + p.need, 0), have = parts.reduce((s, p) => s + p.have, 0)
+    return { ...d, parts, need, have }
+  })
+  const dealersDone = dealers.filter(d => d.need > 0 && d.have >= d.need).length
+  const tripRows = queue.rows.filter(inTrip)
+  const waiting = tripRows.filter(r => !r.synced && !r.rejected).length + queue.checkins.filter(c => inTrip(c) && !c.synced).length
+  const refused = tripRows.filter(r => r.rejected)
+  const percent = totalLoaded ? Math.round(totalDone * 100 / totalLoaded) : 0
+  const canDeliver = info?.status === 'CONFIRMED' && totalLoaded > 0
+  const allDone = Boolean(info?.completed) || (totalLoaded > 0 && totalDone >= totalLoaded)
+  if (mode === 'qr') {
+    return <DealerQrScanner allowed={dealers.filter(d => d.need > 0).map(d => d.dealerCode)} onCancel={() => setMode('home')} onFound={onQrFound} />
+  }
+  const flashStyle = flash === 'ok' ? { background: 'rgba(22,163,74,.55)', color: '#fff' }
+    : flash === 'dup' ? { background: 'rgba(234,138,22,.55)', color: '#fff' }
+      : flash === 'err' ? { background: 'rgba(220,38,38,.55)', color: '#fff' }
+        : { background: 'rgba(0,0,0,0)', color: 'transparent' }
+  if (mode === 'scan' && here) {
+    const d = dealers.find(x => x.dealerCode === here.dealerCode)
+    const shopRefused = refused.filter(r => r.dealerCode === here.dealerCode)
+    const shopDone = Boolean(d && d.need > 0 && d.have >= d.need)
+    return (
+      <main className="scanex-loading scanex-load" lang="th">
+        <div className="scanex-load__top">
+          <header className="scanex-load__bar">
+            <button type="button" className="scanex-load__back" onClick={leaveDealer}>← ร้าน</button>
+            <h1>ส่งร้าน {here.dealerCode}</h1>
+            <span className="scanex-chip">{methodText[here.method]} · {thaiTime(here.at)}</span>
+          </header>
+          {d?.name && <p className="scanex-deliver__name">{d.name}</p>}
+          <div className="scanex-loading__stage" hidden={!scanning}>
+            <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
+            <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
+            <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ครบ' : flash === 'err' ? '✕' : '✓'}</div>
+          </div>
+          <p className="scanex-load__status" role="status" aria-live="polite">{status || (shopDone ? 'ร้านนี้ส่งครบแล้ว' : 'กด เริ่มสแกน แล้วเล็งฉลากให้อยู่ในกรอบ')}</p>
+          {scanning
+            ? <div className="scanex-load__row">
+                <button type="button" style={{ flex: 2 }} onClick={stopCamera}>หยุดสแกน</button>
+                {torchAvailable && <button type="button" style={{ flex: 1 }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
+              </div>
+            : <button type="button" onClick={() => void startCamera()}>เริ่มสแกน</button>}
+        </div>
+        <section className="scanex-load__body" aria-label="รายการของร้านนี้">
+          <div className="scanex-load__sum">
+            <div className={shopDone ? 'is-ok' : ''}><b>{d ? `${d.have}/${d.need}` : '–'}</b><span>ร้านนี้</span></div>
+            <div><b>{totalDone}/{totalLoaded}</b><span>ทั้ง Route</span></div>
+            <div className={waiting ? 'is-wait' : ''}><b>{waiting}</b><span>รอส่งข้อมูล</span></div>
+          </div>
+          <div className="scanex-deliver__bar" aria-hidden="true"><span style={{ width: `${d && d.need ? Math.round(d.have * 100 / d.need) : 0}%` }} /></div>
+          {shopRefused.length > 0 && <p className="scanex-load__msg">ระบบไม่รับ {shopRefused.length} รายการ: {shopRefused.map(r => `${r.partNo} (${rejectText[r.rejected ?? ''] ?? r.rejected})`).join(', ')}</p>}
+          <ul className="scanex-deliver__parts">
+            {(d?.parts ?? []).map(p => <li key={p.partNo} className={p.have >= p.need ? 'is-done' : ''}>
+              <span className="scanex-group__part">{p.partNo}</span>
+              <span className="scanex-group__count">{p.have}/{p.need}</span>
+              <span className={p.have >= p.need ? 'scanex-tag is-ok' : 'scanex-tag is-wait'}>{p.have >= p.need ? 'ครบ' : `เหลือ ${p.need - p.have}`}</span>
+            </li>)}
+          </ul>
+        </section>
+        <footer className="scanex-load__foot">
+          {syncMsg && <p className="scanex-load__msg" role="alert">{syncMsg}</p>}
+          <button type="button" className="scanex-load__confirm" onClick={leaveDealer}>{shopDone ? '✓ จบร้านนี้' : 'จบร้านนี้ / ไปร้านถัดไป'}</button>
+          <small>{syncing ? 'กำลังส่งข้อมูล…' : waiting ? `รอส่งข้อมูล ${waiting} รายการ (ส่งอัตโนมัติเมื่อมีอินเทอร์เน็ต)` : 'ส่งข้อมูลครบแล้ว'}</small>
+        </footer>
+      </main>
+    )
+  }
+  return (
+    <main className="scanex-loading scanex-load" lang="th">
+      <div className="scanex-load__top">
+        <header className="scanex-load__bar">
+          <button type="button" className="scanex-load__back" onClick={onBack}>← เมนู</button>
+          <h1>สแกนส่งอะไหล่</h1>
+          <span className="scanex-chip">{route}</span>
+        </header>
+        <div className="scanex-load__row scanex-list__filter">
+          <label htmlFor="scanex-deliver-date">เที่ยววันที่</label>
+          <input id="scanex-deliver-date" type="date" value={date} min={minDate} max={today}
+            onChange={(event: { currentTarget: HTMLInputElement }) => { const v = event.currentTarget.value; if (/^\d{4}-\d\d-\d\d$/.test(v) && v <= today && v >= minDate) setDate(v) }} />
+          <button type="button" className="scanex-load__ghost" disabled={loading} onClick={() => setReload(n => n + 1)}>{loading ? 'กำลังโหลด…' : 'รีเฟรช'}</button>
+        </div>
+      </div>
+      <section className="scanex-load__body" aria-live="polite" aria-busy={loading}>
+        <p className="scanex-list__state">{thaiDate(date)} · {loading ? 'กำลังโหลด…' : !info ? '' : info.status === 'CONFIRMED'
+          ? <span className="scanex-tag is-ok">ยืนยันขึ้นอะไหล่ครบแล้ว</span>
+          : <span className="scanex-tag is-bad">ยังไม่ยืนยันขึ้นอะไหล่ครบ</span>}</p>
+        {error && <p className="scanex-load__msg" role="alert">{error}</p>}
+        {info && info.status !== 'CONFIRMED' && <p className="scanex-load__note">ต้องกด “ยืนยันขึ้นอะไหล่ครบ” ในหน้าสแกนขึ้นอะไหล่ก่อน จึงจะสแกนส่งได้</p>}
+        {info && info.status === 'CONFIRMED' && !totalLoaded && <p className="scanex-load__empty">ไม่มีรายการของ Route {route} วันที่ {thaiDate(date)}</p>}
+        {allDone && totalLoaded > 0 && <p className="scanex-load__locked" role="status">✓ ส่งครบทั้งเที่ยวแล้ว{info?.awarded ? ' · ได้รับ 5 แต้ม' : ''}</p>}
+        <div className="scanex-load__sum">
+          <div><b>{loading ? '…' : `${totalDone}/${totalLoaded}`}</b><span>ชิ้นที่ส่ง</span></div>
+          <div><b>{loading ? '…' : `${dealersDone}/${dealers.length}`}</b><span>ร้านครบ</span></div>
+          <div className={waiting ? 'is-wait' : ''}><b>{waiting}</b><span>รอส่งข้อมูล</span></div>
+        </div>
+        <div className="scanex-deliver__bar" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label="ความคืบหน้าทั้ง Route"><span style={{ width: `${percent}%` }} /></div>
+        {canDeliver && !allDone && <div className="scanex-deliver__checkin">
+          <h2>ถึงร้านแล้ว ยืนยันร้านก่อนสแกน</h2>
+          <button type="button" onClick={() => { unlockSounds(); setNotice(''); setMode('qr') }}>สแกน QR ร้าน</button>
+          <button type="button" className="scanex-load__ghost" disabled={gpsBusy} onClick={() => void checkinByGps()}>{gpsBusy ? 'กำลังหาตำแหน่ง…' : 'ไม่มี QR / QR เสีย · ใช้ GPS'}</button>
+          {notice && <p className="scanex-deliver__notice" role="status">{notice}</p>}
+        </div>}
+        {syncMsg && <p className="scanex-load__msg" role="alert">{syncMsg}</p>}
+        {refused.length > 0 && <p className="scanex-load__msg">ระบบไม่รับ {refused.length} รายการ (ไม่ถูกนับ)</p>}
+        {dealers.map(d => <details key={d.dealerCode} className="scanex-group">
+          <summary>
+            <span>{d.dealerCode}{d.name ? ` · ${d.name}` : ''}</span>
+            <span className={d.need && d.have >= d.need ? 'scanex-tag is-ok' : 'scanex-tag is-wait'}>{d.have}/{d.need}</span>
+          </summary>
+          {(d.missing || d.lat === null) && <p className="scanex-deliver__warn">{d.missing ? 'ไม่มีใน DEALER_MASTER' : 'ยังไม่มีพิกัด'} · ใช้ได้เฉพาะ QR</p>}
+          <ul>
+            {d.parts.map(p => <li key={p.partNo}>
+              <span className="scanex-group__part">{p.partNo}</span>
+              <span className="scanex-group__count">{p.have}/{p.need}</span>
+            </li>)}
+          </ul>
+        </details>)}
+      </section>
+    </main>
+  )
+}

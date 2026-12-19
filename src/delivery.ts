@@ -1,0 +1,101 @@
+// Delivery: dealer check-in (QR main, GPS backup) and delivered pieces, kept on the phone until sent.
+import { postApi } from './session'
+export const deliveryQueueKey = 'scanex.delivery.v1'
+export type DealerInfo = { dealerCode: string; name: string; lat: number | null; lng: number | null; radius: number; missing: boolean }
+export type PartCount = { dealerCode: string; partNo: string; count: number }
+export type DeliveryInfo = { status: 'OPEN' | 'CONFIRMED'; loaded: PartCount[]; delivered: PartCount[]; dealers: DealerInfo[]; completed: boolean; awarded: boolean }
+export type CheckinMethod = 'QR' | 'GPS' | 'GPS_OUT'
+export type Checkin = { id: string; route: string; date: string; dealerCode: string; method: CheckinMethod; checkedAt: string; lat?: number; lng?: number; accuracy?: number; synced: boolean }
+export type DeliveryRow = { id: string; route: string; date: string; dealerCode: string; partNo: string; deliveredAt: string; checkinId: string; synced: boolean; rejected?: string }
+export type DeliveryQueue = { checkins: Checkin[]; rows: DeliveryRow[] }
+const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object'
+const isStr = (v: unknown): v is string => typeof v === 'string'
+export function loadQueue(): DeliveryQueue {
+  try {
+    const data: unknown = JSON.parse(localStorage.getItem(deliveryQueueKey) ?? 'null')
+    if (!isObj(data)) return { checkins: [], rows: [] }
+    const checkins = Array.isArray(data.checkins) ? data.checkins.filter((c): c is Checkin => isObj(c) &&
+      ['id', 'route', 'date', 'dealerCode', 'method', 'checkedAt'].every(k => isStr(c[k])) && typeof c.synced === 'boolean') : []
+    const rows = Array.isArray(data.rows) ? data.rows.filter((r): r is DeliveryRow => isObj(r) &&
+      ['id', 'route', 'date', 'dealerCode', 'partNo', 'deliveredAt', 'checkinId'].every(k => isStr(r[k])) && typeof r.synced === 'boolean') : []
+    return { checkins, rows }
+  } catch { return { checkins: [], rows: [] } }
+}
+export function saveQueue(queue: DeliveryQueue) {
+  localStorage.setItem(deliveryQueueKey, JSON.stringify(queue))
+}
+// Unsent deliveries on this phone (all trips).
+export function deliveryPendingCount() {
+  const q = loadQueue()
+  return q.rows.filter(r => !r.synced && !r.rejected).length
+}
+function readCounts(v: unknown): PartCount[] {
+  return Array.isArray(v) ? v.filter((c): c is PartCount => isObj(c) && isStr(c.dealerCode) && isStr(c.partNo) && typeof c.count === 'number') : []
+}
+function readInfo(data: Record<string, unknown>): DeliveryInfo | null {
+  if ((data.status !== 'OPEN' && data.status !== 'CONFIRMED') || !Array.isArray(data.dealers)) return null
+  const dealers = data.dealers.filter((d): d is DealerInfo => isObj(d) && isStr(d.dealerCode) && isStr(d.name) && typeof d.radius === 'number')
+    .map(d => ({ ...d, lat: typeof d.lat === 'number' ? d.lat : null, lng: typeof d.lng === 'number' ? d.lng : null, missing: d.missing === true }))
+  return { status: data.status, loaded: readCounts(data.loaded), delivered: readCounts(data.delivered), dealers, completed: data.completed === true, awarded: data.awarded === true }
+}
+export const deliveryErrors: Record<string, string> = {
+  network: 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่',
+  no_api: 'ยังไม่ได้ตั้งค่า VITE_SCANEX_API_URL',
+  invalid_trip: 'Route หรือวันที่ไม่ถูกต้อง (ส่งได้เฉพาะเที่ยววันนี้หรือย้อนหลัง 2 วัน)',
+  invalid_rows: 'ข้อมูลบางรายการไม่ถูกต้อง',
+  busy_retry: 'ระบบไม่ว่าง ลองใหม่อีกครั้ง',
+}
+export const rejectText: Record<string, string> = {
+  not_confirmed: 'เที่ยวนี้ยังไม่ยืนยันขึ้นอะไหล่ครบ',
+  not_loaded: 'ไม่มีในรายการขึ้นรถ',
+  over: 'ส่งครบแล้วจากเครื่องอื่น',
+  refused: 'ระบบไม่รับ',
+}
+export async function fetchDelivery(token: string, route: string, date: string) {
+  const { status, data } = await postApi('/api/delivery', { route, date }, token)
+  const info = status === 200 ? readInfo(data) : null
+  return { status, info, error: info ? '' : isStr(data.error) ? data.error : 'invalid_response' }
+}
+export type SyncReply = { status: number; info: DeliveryInfo | null; acceptedIds: string[]; rejected: { id: string; reason: string }[]; checkinIds: string[]; error: string }
+export async function sendDelivery(token: string, route: string, date: string, checkins: Checkin[], rows: DeliveryRow[]): Promise<SyncReply> {
+  const { status, data } = await postApi('/api/delivery-sync', {
+    route, date,
+    checkins: checkins.map(({ id, dealerCode, method, checkedAt, lat, lng, accuracy }) => ({ id, dealerCode, method, checkedAt, lat: lat ?? null, lng: lng ?? null, accuracy: accuracy ?? null })),
+    rows: rows.map(({ id, dealerCode, partNo, deliveredAt, checkinId }) => ({ id, dealerCode, partNo, deliveredAt, checkinId })),
+  }, token)
+  const info = status === 200 ? readInfo(data) : null
+  const ids = (v: unknown) => Array.isArray(v) ? v.filter(isStr) : []
+  const rejected = Array.isArray(data.rejected) ? data.rejected.filter((r): r is { id: string; reason: string } => isObj(r) && isStr(r.id) && isStr(r.reason)) : []
+  const detail = isStr(data.detail) && data.detail ? data.detail : ''
+  return { status, info, acceptedIds: ids(data.acceptedIds), rejected, checkinIds: ids(data.checkinIds), error: info ? '' : detail || (isStr(data.error) ? data.error : 'invalid_response') }
+}
+// Dealer QR: "SCANEX-DEALER:12146A" only. Plain codes are refused so a QR on a parts label is never taken as a dealer.
+const dealerQrPrefix = 'SCANEX-DEALER:'
+export function parseDealerQr(text: string) {
+  const raw = text.normalize('NFKC').trim().toUpperCase().replace(/\s+/g, '')
+  if (!raw.startsWith(dealerQrPrefix)) return ''
+  const code = raw.slice(dealerQrPrefix.length)
+  return /^[0-9]{5}[A-Z]$/.test(code) ? code : ''
+}
+export function distanceM(lat1: number, lng1: number, lat2: number, lng2: number) {
+  const rad = Math.PI / 180
+  const a = Math.sin((lat2 - lat1) * rad / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin((lng2 - lng1) * rad / 2) ** 2
+  return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(a)))
+}
+export type Position = { ok: true; lat: number; lng: number; accuracy: number } | { ok: false; error: 'unsupported' | 'denied' | 'unavailable' | 'timeout' }
+export const gpsErrors: Record<string, string> = {
+  unsupported: 'เครื่องนี้ใช้ GPS ผ่านเว็บไม่ได้ (ต้องเปิดผ่าน HTTPS)',
+  denied: 'ยังไม่ได้อนุญาตตำแหน่ง ให้เปิดสิทธิ์ Location ของเว็บไซต์ แล้วลองใหม่',
+  unavailable: 'หาตำแหน่งไม่ได้ ลองออกที่โล่งหรือเปิด GPS ของเครื่อง',
+  timeout: 'หาตำแหน่งนานเกินไป ลองใหม่อีกครั้ง',
+}
+export function getPosition(timeoutMs: number): Promise<Position> {
+  return new Promise(resolve => {
+    if (!window.isSecureContext || !navigator.geolocation) { resolve({ ok: false, error: 'unsupported' }); return }
+    navigator.geolocation.getCurrentPosition(
+      p => resolve({ ok: true, lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }),
+      e => resolve({ ok: false, error: e.code === 1 ? 'denied' : e.code === 3 ? 'timeout' : 'unavailable' }),
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 10000 },
+    )
+  })
+}

@@ -48,7 +48,7 @@ export default function PartsList({ route, token, onBack, onSessionExpired }: { 
     <main className="scanex-loading scanex-load" lang="th">
       <div className="scanex-load__top">
         <header className="scanex-load__bar">
-          <button type="button" className="scanex-load__back" onClick={onBack}>← กลับ</button>
+          <button type="button" className="scanex-load__back" onClick={onBack}>กลับ</button>
           <h1>รายการอะไหล่</h1>
           <span className="scanex-chip">{route}</span>
         </header>

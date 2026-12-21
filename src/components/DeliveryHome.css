@@ -1,0 +1,165 @@
+/* Delivery overview only. Shared scanner and dealer styles stay unchanged. */
+.scanex-load.scanex-delivery-home {
+  --dh-bg: #091426;
+  --dh-card: #13223a;
+  --dh-ink: #f3f7ff;
+  --dh-muted: #becde1;
+  --dh-accent: #43e7f7;
+  --dh-line: #516681;
+  background: var(--dh-bg);
+  color: var(--dh-ink);
+}
+.scanex-delivery-home .scanex-load__top {
+  background: var(--dh-bg);
+  border-bottom: 1px solid #293d59;
+}
+.scanex-delivery-home .scanex-load__bar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: clamp(6px, 2vw, 12px);
+}
+.scanex-delivery-home .scanex-load__bar h1 {
+  margin: 0;
+  font-size: clamp(1rem, 4.5vw, 1.4rem);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.scanex-delivery-home .scanex-load__bar .scanex-load__back {
+  min-height: 44px;
+  padding-inline: 10px;
+  border: 1px solid var(--dh-accent);
+  background: transparent;
+  color: var(--dh-ink);
+}
+.scanex-delivery-home .scanex-dh__route {
+  max-width: 24vw;
+  padding: 4px 8px;
+  border: 1px solid var(--dh-accent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dh-accent);
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: .85rem;
+}
+.scanex-delivery-home .scanex-dh__date {
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 700;
+}
+.scanex-delivery-home .scanex-dh__date .scanex-load__link {
+  flex: none;
+  min-height: 44px;
+  color: var(--dh-accent);
+}
+.scanex-delivery-home .scanex-dh__progress { margin: 4px 0 16px; }
+.scanex-delivery-home .scanex-dh__totals {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.scanex-delivery-home .scanex-dh__track {
+  height: 10px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #243b5d;
+}
+.scanex-delivery-home .scanex-dh__track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--dh-accent);
+}
+.scanex-delivery-home .scanex-dh__pending {
+  display: block;
+  margin-top: 6px;
+  color: #ffd17a;
+}
+.scanex-delivery-home .scanex-dh__actions { display: grid; gap: 10px; }
+.scanex-delivery-home .scanex-dh__actions > button {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(8px, 3vw, 16px);
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--dh-accent);
+  border-radius: 14px;
+  line-height: 1.35;
+}
+.scanex-delivery-home .scanex-dh__actions svg { flex: none; }
+.scanex-delivery-home .scanex-dh__actions > .scanex-dh__qr {
+  min-height: 96px;
+  background: var(--dh-accent);
+  color: #081728;
+  text-align: start;
+}
+.scanex-delivery-home .scanex-dh__qr > svg { width: clamp(34px, 11vw, 52px); height: auto; }
+.scanex-delivery-home .scanex-dh__qr-copy { display: grid; gap: 2px; min-width: 0; }
+.scanex-delivery-home .scanex-dh__qr-copy strong { font-size: clamp(1.15rem, 5vw, 1.55rem); }
+.scanex-delivery-home .scanex-dh__qr-copy small { margin: 0; color: inherit; font-size: .875rem; font-weight: 650; }
+.scanex-delivery-home .scanex-dh__actions > .scanex-dh__gps {
+  min-height: 50px;
+  background: transparent;
+  color: var(--dh-accent);
+  font-size: .95rem;
+  font-weight: 750;
+}
+.scanex-delivery-home .scanex-dh__actions > .scanex-dh__gps:disabled { opacity: .65; }
+.scanex-delivery-home .scanex-dh__heading { margin: 18px 0 8px; font-size: 1.1rem; }
+.scanex-delivery-home .scanex-dh__dealer {
+  margin: 0 0 10px;
+  border: 1px solid var(--dh-line);
+  border-radius: 12px;
+  background: var(--dh-card);
+}
+.scanex-delivery-home .scanex-dh__dealer > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: clamp(6px, 2vw, 12px);
+  min-height: 72px;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  border-radius: inherit;
+  list-style: none;
+  cursor: pointer;
+}
+.scanex-delivery-home .scanex-dh__dealer > summary::-webkit-details-marker { display: none; }
+.scanex-delivery-home .scanex-dh__dealer > summary::marker { content: ''; }
+.scanex-delivery-home .scanex-dh__identity,
+.scanex-delivery-home .scanex-dh__result { display: grid; gap: 5px; }
+.scanex-delivery-home .scanex-dh__identity { justify-items: start; text-align: start; min-width: 0; }
+.scanex-delivery-home .scanex-dh__result { justify-items: end; text-align: end; font-variant-numeric: tabular-nums; }
+.scanex-delivery-home .scanex-dh__code,
+.scanex-delivery-home .scanex-dh__status { padding: 2px 7px; font-size: .75rem; font-weight: 800; }
+.scanex-delivery-home .scanex-dh__code { border-radius: 6px; background: #354963; color: var(--dh-ink); overflow-wrap: anywhere; max-width: 100%; box-sizing: border-box; }
+.scanex-delivery-home .scanex-dh__name { font-weight: 800; overflow-wrap: anywhere; }
+.scanex-delivery-home .scanex-dh__status { border: 1px solid currentColor; border-radius: 999px; white-space: nowrap; }
+.scanex-delivery-home .scanex-dh__status.is-pending { color: #ffd17a; }
+.scanex-delivery-home .scanex-dh__status.is-partial { color: var(--dh-accent); }
+.scanex-delivery-home .scanex-dh__status.is-done { color: #77eda1; }
+.scanex-delivery-home .scanex-dh__status.is-empty { color: var(--dh-muted); }
+.scanex-delivery-home .scanex-dh__chevron { color: var(--dh-muted); }
+.scanex-delivery-home .scanex-dh__dealer[open] .scanex-dh__chevron { transform: rotate(180deg); }
+.scanex-delivery-home .scanex-dh__dealer > .scanex-deliver__warn { margin: 4px 12px 8px; }
+.scanex-delivery-home .scanex-dh__parts { margin: 0; padding: 0 12px; list-style: none; }
+.scanex-delivery-home .scanex-dh__parts > li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
+  border-top: 1px solid #354963;
+}
+.scanex-delivery-home .scanex-dh__part { min-width: 0; overflow-wrap: anywhere; color: var(--dh-muted); }
+.scanex-delivery-home .scanex-dh__part-count { flex: none; font-weight: 800; font-variant-numeric: tabular-nums; }
+.scanex-delivery-home button:focus-visible,
+.scanex-delivery-home summary:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }

@@ -142,13 +142,19 @@ function squareToQuad(q: Quad) {
 function warpQuad(src: Uint8ClampedArray, sw: number, sh: number, quad: Quad, W: number, H: number) {
   const m = squareToQuad(quad)
   const out = new Uint8ClampedArray(W * H * 4)
+  // Reuse column and row terms without changing interpolation or pixel values.
+  const ax = new Float64Array(W), dx = new Float64Array(W), gx = new Float64Array(W)
+  for (let i = 0; i < W; i++) {
+    const u = (i + 0.5) / W
+    ax[i] = m.a * u; dx[i] = m.d * u; gx[i] = m.g * u
+  }
   for (let j = 0; j < H; j++) {
     const v = (j + 0.5) / H
+    const bv = m.b * v, ev = m.e * v, hv = m.h * v
     for (let i = 0; i < W; i++) {
-      const u = (i + 0.5) / W
-      const z = m.g * u + m.h * v + 1
-      let x = (m.a * u + m.b * v + m.c) / z - 0.5
-      let y = (m.d * u + m.e * v + m.f) / z - 0.5
+      const z = gx[i] + hv + 1
+      let x = (ax[i] + bv + m.c) / z - 0.5
+      let y = (dx[i] + ev + m.f) / z - 0.5
       x = Math.max(0, Math.min(sw - 1.001, x)); y = Math.max(0, Math.min(sh - 1.001, y))
       const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0
       const p00 = (y0 * sw + x0) * 4, p10 = p00 + 4, p01 = p00 + sw * 4, p11 = p01 + 4

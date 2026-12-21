@@ -314,8 +314,8 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
         if (appliedReset !== resetEpoch.current) {
           appliedReset = resetEpoch.current
           pendingKey = ''; emptyFrames = 0; exitGeneration++
-          // Preserve lastKey and lock. A refocus is not evidence of a new item.
-          if (lastKey) armed = false
+          // Explicit operator request: re-arm once, then resume normal duplicate lock.
+          armed = true; lastSeenAt = 0
         }
         const capturedReset = resetEpoch.current
         const capturedGeneration = exitGeneration
@@ -526,10 +526,10 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
           </div>
           {(scanning || status || shopDone) && <p className="scanex-load__status" role="status" aria-live="polite">{status || 'ร้านนี้ส่งครบแล้ว'}</p>}
           {scanning
-            ? <div className="scanex-load__row">
-                <button type="button" style={{ flex: 2, minWidth: 0, minHeight: 48, background: '#b91c1c', color: '#fff' }} onClick={stopCamera}>หยุดสแกน</button>
-                  <button type="button" style={{ flex: 2, minWidth: 0, minHeight: 48, background: '#bae6fd', color: '#0f172a' }} disabled={refocusing || correcting || finishing} onClick={() => void resetAndRefocus()}>{refocusing ? 'กำลังโฟกัส…' : 'รีเซ็ต / โฟกัส'}</button>
-                {torchAvailable && <button type="button" style={{ flex: 1 }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
+            ? <div className="scanex-load__row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 3fr) minmax(0, 1fr)', gap: 4 }}>
+                <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, fontSize: 'clamp(10px, 3vw, 14px)', whiteSpace: 'nowrap', background: '#b91c1c', color: '#fff' }} onClick={stopCamera}>หยุดสแกน</button>
+                  <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#0284c7', color: '#fff' }} disabled={refocusing || correcting || finishing} onClick={() => void resetAndRefocus()}>{refocusing ? 'กำลังโฟกัส…' : 'ตรวจจับ'}</button>
+                {<button disabled={!torchAvailable} type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#facc15', color: '#111827', fontSize: 'clamp(10px, 3vw, 14px)', whiteSpace: 'nowrap' }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
               </div>
             : !shopDone && <button type="button" onClick={() => void startCamera()} style={qrStyle}>
                 <CameraIcon />

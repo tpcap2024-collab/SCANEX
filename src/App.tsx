@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import DeliveryScanner from './components/DeliveryScanner'
 import LoadingScanner from './components/LoadingScanner'
 import PartsList from './components/PartsList'
@@ -101,6 +101,62 @@ function Login({ notice, onLogin }: { notice: string; onLogin: (session: Session
     </main>
   )
 }
+function PasswordSettings({ session, onBack, onExpired }: { session: Session; onBack: () => void; onExpired: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [done, setDone] = useState(false)
+  const submitting = useRef(false)
+  async function submit(event: { preventDefault(): void; currentTarget: HTMLFormElement }) {
+    event.preventDefault()
+    if (submitting.current || done) return
+    if (session.exp * 1000 <= Date.now()) { onExpired(); return }
+    const form = event.currentTarget
+    const values = new FormData(form)
+    const currentPassword = String(values.get('currentPassword') ?? '')
+    const newPassword = String(values.get('newPassword') ?? '')
+    if (newPassword !== values.get('confirmPassword')) { setError('รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน'); return }
+    if (newPassword.length < 12 || newPassword.length > 64 || !newPassword.trim()) { setError('ใช้รหัสผ่านใหม่ 12–64 ตัวอักษร'); return }
+    if (newPassword === currentPassword) { setError('รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสเดิม'); return }
+    submitting.current = true
+    setBusy(true)
+    setError('')
+    try {
+      const { status, data } = await postApi('/api/change-password', { currentPassword, newPassword }, session.token)
+      if (status === 401) { onExpired(); return }
+      if (status === 200 && data?.ok === true) { form.reset(); setDone(true); return }
+      if (status === 403 && data?.error === 'wrong_password') setError('รหัสผ่านเดิมไม่ถูกต้อง')
+      else if (status === 429) setError('ลองหลายครั้งเกินไป กรุณารอ 15 นาที')
+      else if (status === 409) setError('มีการรีเซ็ตรหัสผ่าน กรุณาเข้าสู่ระบบใหม่ก่อน')
+      else if (status === 503) setError('กรุณารอสักครู่แล้วลองใหม่')
+      else if (status === 400) setError('ตรวจสอบรหัสผ่านเดิมและรหัสผ่านใหม่อีกครั้ง')
+      else setError('ยังยืนยันการเปลี่ยนรหัสผ่านไม่ได้ กรุณาลองเข้าสู่ระบบด้วยรหัสใหม่ก่อนลองเปลี่ยนอีกครั้ง')
+    } catch {
+      setError('ยังยืนยันการเปลี่ยนรหัสผ่านไม่ได้ กรุณาลองเข้าสู่ระบบด้วยรหัสใหม่ก่อนลองเปลี่ยนอีกครั้ง')
+    } finally {
+      submitting.current = false
+      setBusy(false)
+    }
+  }
+  const inputStyle = { display: 'block', width: '100%', boxSizing: 'border-box', minHeight: 44, marginTop: 4, padding: '8px 10px', fontSize: '1rem', color: '#f3f7ff', background: '#0b1526', border: '1px solid #6b819d', borderRadius: 8 } as const
+  return <main className="scanex-home" lang="th">
+    <header className="scanex-user" style={{ justifyContent: 'flex-start', gap: 12 }}>
+      <button type="button" className="scanex-ghost" style={{ minHeight: 44 }} disabled={busy} onClick={onBack}>กลับ</button>
+      <h1 style={{ margin: 0, fontSize: '1.2rem' }}>ตั้งค่า</h1>
+    </header>
+    <section className="scanex-points" aria-labelledby="scanex-password-title" style={{ textAlign: 'start' }}>
+      <h2 id="scanex-password-title">เปลี่ยนรหัสผ่าน</h2>
+      {done ? <p role="status" style={{ color: '#86efac' }}>เปลี่ยนรหัสผ่านแล้ว</p> :
+        <form onSubmit={submit} aria-busy={busy} style={{ display: 'grid', gap: 12 }}>
+          <label>รหัสผ่านเดิม<input name="currentPassword" type="password" autoComplete="current-password" required minLength={4} maxLength={64} readOnly={busy} style={inputStyle} /></label>
+          <label>รหัสผ่านใหม่<input name="newPassword" type="password" autoComplete="new-password" required minLength={12} maxLength={64} aria-describedby="scanex-password-length" readOnly={busy} style={inputStyle} /></label>
+          <small id="scanex-password-length">12–64 ตัวอักษร</small>
+          <label>ยืนยันรหัสผ่านใหม่<input name="confirmPassword" type="password" autoComplete="new-password" required minLength={12} maxLength={64} readOnly={busy} style={inputStyle} /></label>
+          {error && <p role="alert" style={{ margin: 0, color: '#fca5a5' }}>{error}</p>}
+          <button type="submit" className="scanex-ghost" disabled={busy} style={{ minHeight: 44 }}>{busy ? 'กำลังบันทึก…' : 'บันทึกรหัสผ่าน'}</button>
+        </form>}
+    </section>
+  </main>
+}
 function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenList, onLogout, onExpired }: {
   session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onOpenDeliver: () => void; onOpenList: () => void; onLogout: () => void; onExpired: () => void
 }) {
@@ -165,16 +221,7 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
   function guard(allowed: boolean, action: () => void) {
     if (allowed && day === bangkokDate() && session.exp * 1000 > Date.now()) action()
   }
-  if (showSettings) return <main className="scanex-home" lang="th">
-    <header className="scanex-user" style={{ justifyContent: 'flex-start', gap: 12 }}>
-      <button type="button" className="scanex-ghost" style={{ minHeight: 44 }} autoFocus onClick={() => setShowSettings(false)}>กลับ</button>
-      <h1 style={{ margin: 0, fontSize: '1.2rem' }}>ตั้งค่า</h1>
-    </header>
-    <section className="scanex-points" aria-labelledby="scanex-password-title">
-      <h2 id="scanex-password-title">เปลี่ยนรหัสผ่าน</h2>
-      <p>ยังไม่เปิดให้เปลี่ยนรหัสผ่านในแอป</p>
-    </section>
-  </main>
+  if (showSettings) return <PasswordSettings session={session} onBack={() => setShowSettings(false)} onExpired={onExpired} />
   if (showPointsHistory) return <PointsHistory points={points} error={pointsError} onBack={() => setShowPointsHistory(false)} />
   return (
     <main className="scanex-home" lang="th">

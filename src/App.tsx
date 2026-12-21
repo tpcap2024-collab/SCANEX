@@ -22,34 +22,37 @@ function tripLabel(tripKey: string) {
   const [day, ...rest] = tripKey.split(' ')
   return /^\d{4}-\d\d-\d\d$/.test(day) && rest.length ? `${rest.join(' ')} · ${thaiDate(day)}` : tripKey
 }
-// Big green check over a finished menu (the button is also disabled).
-function DoneMark() {
-  return <span aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', borderRadius: 18, background: 'rgba(6, 40, 22, .72)', color: '#22c55e', fontSize: '6rem', fontWeight: 900, lineHeight: 1, pointerEvents: 'none' }}>✓</span>
+function MenuIcon({ kind }: { kind: 'load' | 'deliver' | 'list' | 'report' }) {
+  const paths = {
+    load: 'M3 11l9-4 9 4v7l-9 4-9-4zM3 11l9 4 9-4m-9 4v7M12 2v5m-3-2 3-3 3 3',
+    deliver: 'M21 8c0 3-4 7-4 7s-4-4-4-7a4 4 0 1 1 8 0zM17 8h.01M10 9l-7 3v6l7 3 6-3v-1M3 12l7 3 3-1.3M10 15v6',
+    list: 'M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2H9zM8 12h1m3 0h4m-8 4h1m3 0h4',
+    report: 'M3 4v15a2 2 0 0 0 2 2h16M8 17v-4m5 4V9m5 8V5',
+  }
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[kind]} /></svg>
 }
-// Person stacking boxes onto the back of a truck.
-function LoadIcon() {
-  return <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <rect x="30" y="14" width="30" height="30" rx="2" /><path d="M30 44h30M36 44v6M54 44v6" />
-    <rect x="38" y="28" width="9" height="9" /><rect x="48" y="28" width="9" height="9" /><rect x="43" y="19" width="9" height="9" />
-    <circle cx="12" cy="14" r="4" /><path d="M12 18v14l-5 14M12 32l5 14M12 22l10 4" /><rect x="19" y="21" width="8" height="8" />
-  </svg>
+const statusTileStyle = { position: 'relative', overflow: 'hidden', opacity: 1 } as const
+function StatusMark({ done }: { done: boolean }) {
+  return <span aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', borderRadius: 'inherit', background: done ? 'rgba(6, 40, 22, .78)' : 'rgba(9, 20, 38, .82)', color: done ? '#4ade80' : '#fbbf24', pointerEvents: 'none' }}>
+    <svg viewBox="0 0 64 64" style={{ width: 'min(5.5rem, 62%)', height: 'auto', maxHeight: '85%' }} fill="none" stroke="currentColor" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round">
+      {done ? <path d="m12 34 14 14 26-32" /> : <><rect x="13" y="28" width="38" height="27" rx="7" /><path d="M21 28v-8a11 11 0 0 1 22 0v8m-11 12v5" /></>}
+    </svg>
+  </span>
 }
-// Person holding a clipboard, checking.
-function CheckIcon() {
-  return <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <circle cx="20" cy="12" r="5" /><path d="M20 17v18l-6 18M20 35l6 18M20 23l12 6" />
-    <rect x="32" y="16" width="22" height="30" rx="2" /><path d="M38 16v-3h10v3M37 26l3 3 5-6M37 37h12" />
-  </svg>
-}
-function ListIcon() {
-  return <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
-    <rect x="10" y="10" width="44" height="44" rx="4" /><path d="M18 22h6M30 22h16M18 32h6M30 32h16M18 42h6M30 42h16" />
-  </svg>
-}
-function ReportIcon() {
-  return <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
-    <path d="M10 54h44" /><rect x="16" y="34" width="8" height="16" /><rect x="28" y="24" width="8" height="26" /><rect x="40" y="14" width="8" height="36" />
-  </svg>
+function PointsHistory({ points, error, onBack }: { points: Points | null; error: string; onBack: () => void }) {
+  const time = (value: string) => Date.parse(value) || 0
+  const recent = [...(points?.recent ?? [])].sort((a, b) => time(b.awardedAt) - time(a.awardedAt) || b.tripKey.localeCompare(a.tripKey))
+  return <main className="scanex-home" lang="th">
+    <header className="scanex-user" style={{ flexWrap: 'wrap', justifyContent: 'flex-start', gap: 12 }}>
+      <button type="button" className="scanex-ghost" autoFocus onClick={onBack}>กลับ</button>
+      <h1 style={{ margin: 0, fontSize: '1.2rem' }}>ประวัติสะสมแต้ม</h1>
+    </header>
+    <section className="scanex-points" aria-live="polite">
+      {recent.length > 0 ? <ul className="scanex-points__list">
+        {recent.map((r, i) => <li key={`${r.tripKey}-${i}`}><span>{tripLabel(r.tripKey)}</span><b>+{r.points.toLocaleString('th-TH')}</b></li>)}
+      </ul> : <p>{points ? 'ยังไม่มีประวัติสะสมแต้ม' : error || 'กำลังโหลด…'}</p>}
+    </section>
+  </main>
 }
 function Login({ notice, onLogin }: { notice: string; onLogin: (session: Session) => void }) {
   const [employeeId, setEmployeeId] = useState('')
@@ -99,6 +102,7 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
   session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onOpenDeliver: () => void; onOpenList: () => void; onLogout: () => void; onExpired: () => void
 }) {
   const [day, setDay] = useState(bangkokDate())
+  const [showPointsHistory, setShowPointsHistory] = useState(false)
   const pk = homeKey(session.employeeId, 'points')
   const dk = homeKey(session.employeeId, 'done', route, day)
   type Done = { load: boolean; deliver: boolean }
@@ -151,10 +155,13 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
   const locked = !route || day !== bangkokDate()
   const canLoad = !locked && !done.load
   const canDeliver = !locked && done.load && !done.deliver
-  const canList = !locked && done.load
+  const canList = !locked && done.load && done.deliver
+  const loadFinished = !locked && done.load
+  const deliverFinished = !locked && done.load && done.deliver
   function guard(allowed: boolean, action: () => void) {
     if (allowed && day === bangkokDate() && session.exp * 1000 > Date.now()) action()
   }
+  if (showPointsHistory) return <PointsHistory points={points} error={pointsError} onBack={() => setShowPointsHistory(false)} />
   return (
     <main className="scanex-home" lang="th">
       <header className="scanex-user">
@@ -169,9 +176,10 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
         <p className="scanex-points__big">{points ? points.total.toLocaleString('th-TH') : pointsError ? '–' : '…'}</p>
         {!points && pointsError && <p className="scanex-login__error">{pointsError}</p>}
         <p className="scanex-points__sub">{points ? `จบแล้ว ${points.trips.toLocaleString('th-TH')} เที่ยว · ` : ''}เที่ยวละ 5 แต้ม</p>
-        {points && points.recent.length > 0 && <ul className="scanex-points__list">
-          {points.recent.map((r, i) => <li key={`${r.tripKey}-${i}`}><span>{tripLabel(r.tripKey)}</span><b>+{r.points}</b></li>)}
-        </ul>}
+        <button type="button" className="scanex-ghost" style={{ minHeight: 44, marginTop: 10 }} onClick={() => {
+          if (session.exp * 1000 > Date.now()) setShowPointsHistory(true)
+          else onExpired()
+        }}>ดูประวัติสะสมแต้มย้อนหลัง</button>
       </section>
       <section className="scanex-route" aria-labelledby="scanex-route-title">
         <div>
@@ -182,18 +190,22 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
       </section>
       {locked && <p className="scanex-route__hint" role="note">สแกน QR Route ก่อนเข้าเมนู</p>}
       <nav className="scanex-menu" aria-label="เมนู">
-        <button type="button" disabled={!canLoad} onClick={() => guard(canLoad, onOpenLoad)} aria-label={done.load ? 'สแกนขึ้นอะไหล่ เสร็จแล้ว' : undefined}
-          style={done.load ? { position: 'relative', overflow: 'hidden', opacity: 1 } : undefined}>
-          <LoadIcon /><span>สแกนขึ้นอะไหล่</span>{!done.load && pending > 0 && <small>รอส่ง {pending}</small>}
-          {done.load && !locked ? <DoneMark /> : locked ? <small aria-label="ล็อก">🔒</small> : null}
+        <button type="button" disabled={!canLoad} onClick={() => guard(canLoad, onOpenLoad)} aria-label={loadFinished ? 'สแกนขึ้นอะไหล่ เสร็จแล้ว' : !canLoad ? 'สแกนขึ้นอะไหล่ ล็อก' : undefined} style={!canLoad ? statusTileStyle : undefined}>
+          <MenuIcon kind="load" /><span>สแกนขึ้นอะไหล่</span>{canLoad && pending > 0 && <small>รอส่ง {pending}</small>}
+          {!canLoad && <StatusMark done={loadFinished} />}
         </button>
-        <button type="button" disabled={!canDeliver} onClick={() => guard(canDeliver, onOpenDeliver)} aria-label={done.deliver ? 'สแกนส่งอะไหล่ เสร็จแล้ว' : undefined}
-          style={done.deliver ? { position: 'relative', overflow: 'hidden', opacity: 1 } : undefined}>
-          <CheckIcon /><span>สแกนส่งอะไหล่</span>{!done.deliver && deliverPending > 0 && <small>รอส่ง {deliverPending}</small>}
-          {done.deliver && done.load && !locked ? <DoneMark /> : !canDeliver ? <small aria-label="ล็อก">🔒</small> : null}
+        <button type="button" disabled={!canDeliver} onClick={() => guard(canDeliver, onOpenDeliver)} aria-label={deliverFinished ? 'สแกนส่งอะไหล่ เสร็จแล้ว' : !canDeliver ? 'สแกนส่งอะไหล่ ล็อก' : undefined} style={!canDeliver ? statusTileStyle : undefined}>
+          <MenuIcon kind="deliver" /><span>สแกนส่งอะไหล่</span>{canDeliver && deliverPending > 0 && <small>รอส่ง {deliverPending}</small>}
+          {!canDeliver && <StatusMark done={deliverFinished} />}
         </button>
-        <button type="button" disabled={!canList} onClick={() => guard(canList, onOpenList)}><ListIcon /><span>รายการอะไหล่</span>{!canList && <small aria-label="ล็อก">🔒</small>}</button>
-        <button type="button" disabled><ReportIcon /><span>รายงานความคืบหน้า</span><small className="scanex-soon">🔒 เร็ว ๆ นี้</small></button>
+        <button type="button" disabled={!canList} onClick={() => guard(canList, onOpenList)} aria-label={!canList ? 'รายการอะไหล่ ล็อก' : undefined} style={!canList ? statusTileStyle : undefined}>
+          <MenuIcon kind="list" /><span>รายการอะไหล่</span>
+          {!canList && <StatusMark done={false} />}
+        </button>
+        <button type="button" disabled aria-label="รายงานความคืบหน้า ล็อก" style={statusTileStyle}>
+          <MenuIcon kind="report" /><span>รายงานความคืบหน้า</span>
+          <StatusMark done={false} />
+        </button>
       </nav>
       <footer className="scanex-home__footer">Scan Smart. Deliver Right.</footer>
     </main>

@@ -571,6 +571,7 @@ function CameraIcon() {
 }
 type Stage = 'idle' | 'syncing' | 'review' | 'saving'
 type SyncResult = { ok: boolean; sent: number; locked: number; expired?: boolean; message: string }
+const backButtonStyle = { minHeight: 44, minWidth: 64, paddingInline: 14, borderRadius: 10, border: '1px solid #bae6fd', background: '#e0f2fe', color: '#0f172a', fontWeight: 800, flexShrink: 0 } as const
 export default function LoadingScanner({ route, token, onBack, onSessionExpired }: { route: string; token: string; onBack: () => void; onSessionExpired: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const guideRef = useRef<HTMLDivElement>(null)
@@ -961,7 +962,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       <main className="scanex-loading scanex-load" lang="th">
         <div className="scanex-load__top">
           <header className="scanex-load__bar">
-            <button type="button" className="scanex-load__back" onClick={onBack}>กลับ</button>
+            <button type="button" className="scanex-load__back" style={backButtonStyle} onClick={onBack}>กลับ</button>
             <h1>สแกนขึ้นอะไหล่</h1>
             <span className="scanex-chip">{route} · {thaiDate(tripDate)}</span>
           </header>
@@ -978,7 +979,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       {/* Pinned top: back, title, Route + date, camera, status and scan buttons. */}
       <div className="scanex-load__top">
         <header className="scanex-load__bar">
-          <button type="button" className="scanex-load__back" onClick={() => { stopCamera(); onBack() }}>กลับ</button>
+          <button type="button" className="scanex-load__back" style={backButtonStyle} onClick={() => { stopCamera(); onBack() }}>กลับ</button>
           <h1>สแกนขึ้นอะไหล่</h1>
           <span className="scanex-chip">{route} · {thaiDate(tripDate)}</span>
         </header>
@@ -1071,7 +1072,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
           <span style={{ fontSize: '1.3rem', fontWeight: 700 }}>ชิ้น · {reviewGroups.length} ร้าน</span>
           {message && <p className="scanex-load__msg">{message}</p>}
           <div className="scanex-load__row" style={{ width: '100%', marginTop: 16 }}>
-            <button type="button" className="scanex-load__ghost" disabled={stage === 'saving'} onClick={() => { setReview(null); setStage('idle'); setMessage('') }}>กลับไปตรวจ</button>
+            <button type="button" className="scanex-load__ghost" style={backButtonStyle} disabled={stage === 'saving'} onClick={() => { setReview(null); setStage('idle'); setMessage('') }}>กลับไปตรวจ</button>
             <button type="button" className="scanex-load__confirm" disabled={stage === 'saving'} onClick={() => void finishConfirm()}>{stage === 'saving' ? 'กำลังยืนยัน…' : 'ยืนยัน'}</button>
           </div>
         </div>

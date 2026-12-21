@@ -593,6 +593,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   const [repeat, setRepeat] = useState<{ dealerCode: string; partNo: string; count: number } | null>(null)
   const repeatAnswer = useRef<((count: boolean) => void) | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const [deletePrompt,setDeletePrompt]=useState<{text:string;row?:TestRow}|null>(null)
   const deleteBusy = useRef(false)
   const [stage, setStage] = useState<Stage>('idle')
   const [review, setReview] = useState<TripItem[] | null>(null)
@@ -846,10 +847,10 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       setTorchOn(next)
     } catch { setTorchAvailable(false) }
   }
-  async function clearRows() {
+  async function clearRows(confirmed=false) {
     if (deleteBusy.current || syncBusy.current || busy || locked || !tripRows.length || tripRows.some(r=>r.locked)) return
     if (tripRows.length > 1500) { setMessage('ล้างได้ครั้งละไม่เกิน 1500 ชิ้น'); return }
-    if (!window.confirm(`ล้างรายการทั้งหมด ${tripRows.length} ชิ้นในเครื่องนี้?`)) return
+    if (!confirmed) { stopCamera(); setDeletePrompt({text:`ล้างรายการทั้งหมด ${tripRows.length} ชิ้นในเครื่องนี้?`}); return }
     stopCamera()
     const ids = new Set(rowsRef.current.filter(isThisTrip).map(r=>r.id))
     deleteBusy.current = true
@@ -868,9 +869,9 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     } catch {setMessage('ยังยืนยันการล้างไม่ได้ กรุณาลองใหม่')}
     finally {deleteBusy.current=false;setDeleting(false)}
   }
-  async function deleteRow(row: TestRow) {
+  async function deleteRow(row: TestRow,confirmed=false) {
     if (deleteBusy.current || syncBusy.current || busy || locked || row.locked || !isThisTrip(row)) return
-    if (!window.confirm(`ยืนยันลบรายการ ${row.partNo}?`)) return
+    if (!confirmed) { stopCamera(); setDeletePrompt({text:`ยืนยันลบรายการ ${row.partNo}?`,row}); return }
     stopCamera()
     deleteBusy.current = true
     setDeleting(true)
@@ -1088,6 +1089,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         {!locked && <button type="button" className="scanex-load__confirm" disabled={busy || (!tripRows.length && !pending)} onClick={() => void startConfirm()}>
           {stage === 'syncing' ? 'กำลังส่งข้อมูล…' : stage === 'saving' ? 'กำลังยืนยัน…' : 'ยืนยันขึ้นอะไหล่ครบ'}</button>}
       </footer>}
+      {deletePrompt && <div className="scanex-modal" role="dialog" aria-modal="true" style={{background:'#0a1424'}}><div style={{background:'#172b43',color:'#fff',padding:20,borderRadius:16,width:'min(100%,420px)'}}><h2>{deletePrompt.text}</h2><div className="scanex-load__row"><button type="button" style={backButtonStyle} onClick={()=>setDeletePrompt(null)}>ยกเลิก</button><button type="button" style={{background:'#b91c1c',color:'#fff',minHeight:44}} onClick={()=>{const prompt=deletePrompt;setDeletePrompt(null);if(prompt.row)void deleteRow(prompt.row,true);else void clearRows(true)}}>ยืนยัน</button></div></div></div>}
       {(stage === 'review' || stage === 'saving') && review && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-confirm-title" style={{ background: '#0a1424' }}>
         <div style={{ display: 'grid', justifyItems: 'center', gap: 10, width: 'min(100%, 420px)', textAlign: 'center' }}>
           <strong id="scanex-confirm-title" style={{ fontSize: 'clamp(1.6rem, 8vw, 2.2rem)' }}>ยืนยันขึ้นอะไหล่ครบ?</strong>

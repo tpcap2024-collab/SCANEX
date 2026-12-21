@@ -106,7 +106,9 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
   const [pointsError, setPointsError] = useState('')
   const [pending] = useState(pendingCount)
   const [deliverPending] = useState(deliveryPendingCount)
-  const [done, setDone] = useState<Done>(() => readHome<Done>(dk)?.value ?? { load: false, deliver: false })
+  const [doneState, setDoneState] = useState<{ key: string; value: Done }>(() => ({ key: dk, value: readHome<Done>(dk)?.value ?? { load: false, deliver: false } }))
+  const done = doneState.key === dk ? doneState.value : { load: false, deliver: false }
+  const setDone = (value: Done) => setDoneState({ key: dk, value })
   useEffect(() => {
     let alive = true, busy = false
     let pointsAt = readHome<Points>(pk)?.at ?? 0
@@ -146,7 +148,13 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
     document.addEventListener('visibilitychange', resume)
     return () => { alive = false; window.clearInterval(timer); window.removeEventListener('online', resume); document.removeEventListener('visibilitychange', resume) }
   }, [route, day, session.token, pk, dk])
-  const locked = !route
+  const locked = !route || day !== bangkokDate()
+  const canLoad = !locked && !done.load
+  const canDeliver = !locked && done.load && !done.deliver
+  const canList = !locked && done.load
+  function guard(allowed: boolean, action: () => void) {
+    if (allowed && day === bangkokDate() && session.exp * 1000 > Date.now()) action()
+  }
   return (
     <main className="scanex-home" lang="th">
       <header className="scanex-user">
@@ -174,18 +182,18 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
       </section>
       {locked && <p className="scanex-route__hint" role="note">สแกน QR Route ก่อนเข้าเมนู</p>}
       <nav className="scanex-menu" aria-label="เมนู">
-        <button type="button" disabled={locked || done.load} onClick={onOpenLoad} aria-label={done.load ? 'สแกนขึ้นอะไหล่ เสร็จแล้ว' : undefined}
+        <button type="button" disabled={!canLoad} onClick={() => guard(canLoad, onOpenLoad)} aria-label={done.load ? 'สแกนขึ้นอะไหล่ เสร็จแล้ว' : undefined}
           style={done.load ? { position: 'relative', overflow: 'hidden', opacity: 1 } : undefined}>
           <LoadIcon /><span>สแกนขึ้นอะไหล่</span>{!done.load && pending > 0 && <small>รอส่ง {pending}</small>}
-          {done.load && <DoneMark />}
+          {done.load && !locked ? <DoneMark /> : locked ? <small aria-label="ล็อก">🔒</small> : null}
         </button>
-        <button type="button" disabled={locked || done.deliver} onClick={onOpenDeliver} aria-label={done.deliver ? 'สแกนส่งอะไหล่ เสร็จแล้ว' : undefined}
+        <button type="button" disabled={!canDeliver} onClick={() => guard(canDeliver, onOpenDeliver)} aria-label={done.deliver ? 'สแกนส่งอะไหล่ เสร็จแล้ว' : undefined}
           style={done.deliver ? { position: 'relative', overflow: 'hidden', opacity: 1 } : undefined}>
           <CheckIcon /><span>สแกนส่งอะไหล่</span>{!done.deliver && deliverPending > 0 && <small>รอส่ง {deliverPending}</small>}
-          {done.deliver && <DoneMark />}
+          {done.deliver && done.load && !locked ? <DoneMark /> : !canDeliver ? <small aria-label="ล็อก">🔒</small> : null}
         </button>
-        <button type="button" disabled={locked} onClick={onOpenList}><ListIcon /><span>รายการอะไหล่</span></button>
-        <button type="button" disabled><ReportIcon /><span>รายงานความคืบหน้า</span><small className="scanex-soon">เร็ว ๆ นี้</small></button>
+        <button type="button" disabled={!canList} onClick={() => guard(canList, onOpenList)}><ListIcon /><span>รายการอะไหล่</span>{!canList && <small aria-label="ล็อก">🔒</small>}</button>
+        <button type="button" disabled><ReportIcon /><span>รายงานความคืบหน้า</span><small className="scanex-soon">🔒 เร็ว ๆ นี้</small></button>
       </nav>
       <footer className="scanex-home__footer">Scan Smart. Deliver Right.</footer>
     </main>
@@ -236,7 +244,7 @@ function App() {
   if (view === 'list' && route) {
     return <PartsList route={route} token={session.token} onBack={() => setView('home')} onSessionExpired={expired} />
   }
-  return <Home session={session} route={route}
+  return <Home key={`${session.employeeId}:${route}`} session={session} route={route}
     onScanRoute={() => { unlockSounds(); setView('route') }}
     onOpenLoad={() => setView('load')}
     onOpenDeliver={() => { unlockSounds(); setView('deliver') }}

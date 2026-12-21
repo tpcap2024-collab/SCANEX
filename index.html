@@ -6,6 +6,15 @@
     <meta name="theme-color" content="#0f172a" />
     <link rel="icon" type="image/png" href="./pwa-192x192.png" />
     <title>SCANEX</title>
+    <style>
+      /* Keep the SCANEX home header visible while scrolling. */
+      .scanex-home > .scanex-user:has(button[aria-label="ตั้งค่า"]) {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        background-color: #0f172a;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>

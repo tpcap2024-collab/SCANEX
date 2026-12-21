@@ -90,7 +90,7 @@
   text-align: start;
   min-width: 0;
 }
-.scanex-parts-list .scanex-pl__code { border-radius: 6px; background: #354963; color: var(--pl-ink); overflow-wrap: anywhere; max-width: 100%; box-sizing: border-box; }
+.scanex-parts-list .scanex-pl__code { border-radius: 6px; background: #455e7a; color: var(--pl-ink); overflow-wrap: anywhere; max-width: 100%; box-sizing: border-box; }
 .scanex-parts-list .scanex-pl__name { min-width: 0; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .scanex-parts-list .scanex-pl__chevron { color: var(--pl-muted); }
 .scanex-parts-list .scanex-pl__dealer[open] .scanex-pl__chevron { transform: rotate(180deg); }
@@ -115,7 +115,7 @@
   flex: none;
   white-space: nowrap;
   padding: 2px 7px;
-  font-size: .75rem;
+  font-size: 16px;
   font-weight: 800;
 }
 .scanex-parts-list .scanex-pl__qty {

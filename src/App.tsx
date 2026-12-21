@@ -8,6 +8,7 @@ import { apiBase, clearRoute, clearSession, loadRoute, loadSession, pendingCount
 import { unlockSounds } from './sound'
 import { bangkokDate, thaiDate } from './trip'
 import './App.css'
+import { HOME_TTL, homeKey, readHome, writeHome, clearHome, expireHome } from './cache'
 type View = 'home' | 'route' | 'load' | 'deliver' | 'list'
 type Points = { total: number; trips: number; recent: { tripKey: string; points: number; awardedAt: string }[] }
 const loginErrors: Record<string, string> = {
@@ -97,37 +98,54 @@ function Login({ notice, onLogin }: { notice: string; onLogin: (session: Session
 function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenList, onLogout, onExpired }: {
   session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onOpenDeliver: () => void; onOpenList: () => void; onLogout: () => void; onExpired: () => void
 }) {
-  const [points, setPoints] = useState<Points | null>(null)
+  const [day, setDay] = useState(bangkokDate())
+  const pk = homeKey(session.employeeId, 'points')
+  const dk = homeKey(session.employeeId, 'done', route, day)
+  type Done = { load: boolean; deliver: boolean }
+  const [points, setPoints] = useState<Points | null>(() => readHome<Points>(pk)?.value ?? null)
   const [pointsError, setPointsError] = useState('')
   const [pending] = useState(pendingCount)
   const [deliverPending] = useState(deliveryPendingCount)
-  // Today's trip of this Route: loading confirmed / every piece delivered (from the sheet).
-  const [done, setDone] = useState({ load: false, deliver: false })
+  const [done, setDone] = useState<Done>(() => readHome<Done>(dk)?.value ?? { load: false, deliver: false })
   useEffect(() => {
-    if (!route) return
-    let alive = true
-    void fetchDelivery(session.token, route, bangkokDate()).then(result => {
-      if (!alive) return
-      if (result.status === 401) { onExpired(); return }
-      if (result.info) setDone({ load: result.info.status === 'CONFIRMED', deliver: result.info.completed })
-    })
-    return () => { alive = false }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [route, session.token])
-  useEffect(() => {
-    let alive = true
-    void postApi('/api/me', {}, session.token).then(({ status, data }) => {
-      if (!alive) return
-      if (status === 401) { onExpired(); return }
-      if (status === 200 && typeof data.total === 'number' && typeof data.trips === 'number' && Array.isArray(data.recent)) {
-        const recent = data.recent.filter((r): r is Points['recent'][number] => Boolean(r) && typeof r.tripKey === 'string' && typeof r.points === 'number' && typeof r.awardedAt === 'string')
-        setPoints({ total: data.total, trips: data.trips, recent })
-      } else setPointsError(status === 0 ? 'โหลดแต้มไม่ได้ ตรวจอินเทอร์เน็ต' : 'โหลดแต้มไม่สำเร็จ')
-    })
-    return () => { alive = false }
-    // Load once per session.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session.token])
+    let alive = true, busy = false
+    let pointsAt = readHome<Points>(pk)?.at ?? 0
+    let doneAt = readHome<Done>(dk)?.at ?? 0
+    setDone(readHome<Done>(dk)?.value ?? { load: false, deliver: false })
+    async function refresh() {
+      if (!alive || busy || document.hidden) return
+      const nowDay = bangkokDate()
+      if (nowDay !== day) { setDay(nowDay); return }
+      busy = true
+      try {
+        await Promise.all([
+          route && Date.now() - doneAt >= HOME_TTL ? fetchDelivery(session.token, route, day).then(result => {
+            if (!alive) return
+            if (result.status === 401) { alive = false; onExpired(); return }
+            if (result.info) {
+              const value = { load: result.info.status === 'CONFIRMED', deliver: result.info.completed }
+              writeHome(dk, value); doneAt = Date.now(); setDone(value)
+            }
+          }) : Promise.resolve(),
+          Date.now() - pointsAt >= HOME_TTL ? postApi('/api/me', {}, session.token).then(({ status, data }) => {
+            if (!alive) return
+            if (status === 401) { alive = false; onExpired(); return }
+            if (status === 200 && typeof data.total === 'number' && Number.isFinite(data.total) && typeof data.trips === 'number' && Number.isFinite(data.trips) && Array.isArray(data.recent)) {
+              const recent = data.recent.filter((r): r is Points['recent'][number] => Boolean(r) && typeof r.tripKey === 'string' && typeof r.points === 'number' && typeof r.awardedAt === 'string')
+              const value = { total: data.total, trips: data.trips, recent }
+              writeHome(pk, value); pointsAt = Date.now(); setPoints(value); setPointsError('')
+            } else setPointsError('โหลดแต้มไม่สำเร็จ')
+          }) : Promise.resolve(),
+        ])
+      } finally { busy = false }
+    }
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 30000)
+    const resume = () => void refresh()
+    window.addEventListener('online', resume)
+    document.addEventListener('visibilitychange', resume)
+    return () => { alive = false; window.clearInterval(timer); window.removeEventListener('online', resume); document.removeEventListener('visibilitychange', resume) }
+  }, [route, day, session.token, pk, dk])
   const locked = !route
   return (
     <main className="scanex-home" lang="th">
@@ -141,7 +159,7 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
       <section className="scanex-points" aria-labelledby="scanex-points-title" aria-live="polite">
         <h2 id="scanex-points-title">แต้มสะสมของฉัน</h2>
         <p className="scanex-points__big">{points ? points.total.toLocaleString('th-TH') : pointsError ? '–' : '…'}</p>
-        {pointsError && <p className="scanex-login__error">{pointsError}</p>}
+        {!points && pointsError && <p className="scanex-login__error">{pointsError}</p>}
         <p className="scanex-points__sub">{points ? `จบแล้ว ${points.trips.toLocaleString('th-TH')} เที่ยว · ` : ''}เที่ยวละ 5 แต้ม</p>
         {points && points.recent.length > 0 && <ul className="scanex-points__list">
           {points.recent.map((r, i) => <li key={`${r.tripKey}-${i}`}><span>{tripLabel(r.tripKey)}</span><b>+{r.points}</b></li>)}
@@ -179,6 +197,7 @@ function App() {
   const [view, setView] = useState<View>('home')
   const [notice, setNotice] = useState('')
   function logout(message = '') {
+    clearHome()
     clearSession()
     clearRoute()
     setSession(null)
@@ -209,10 +228,10 @@ function App() {
     return <RouteScanner onCancel={() => setView('home')} onFound={next => { saveRoute(next); setRoute(next); setView('home') }} />
   }
   if (view === 'load' && route) {
-    return <LoadingScanner route={route} token={session.token} onBack={() => setView('home')} onSessionExpired={expired} />
+    return <LoadingScanner route={route} token={session.token} onBack={() => { expireHome(homeKey(session.employeeId, 'done', route, bangkokDate())); setView('home') }} onSessionExpired={expired} />
   }
   if (view === 'deliver' && route) {
-    return <DeliveryScanner route={route} token={session.token} onBack={() => setView('home')} onSessionExpired={expired} />
+    return <DeliveryScanner route={route} token={session.token} onBack={() => { expireHome(homeKey(session.employeeId, 'done', route, bangkokDate())); expireHome(homeKey(session.employeeId, 'points')); setView('home') }} onSessionExpired={expired} />
   }
   if (view === 'list' && route) {
     return <PartsList route={route} token={session.token} onBack={() => setView('home')} onSessionExpired={expired} />

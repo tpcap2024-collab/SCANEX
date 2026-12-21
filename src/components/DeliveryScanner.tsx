@@ -1,3 +1,4 @@
+import { apiBase } from '../session'
 import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
 import './LoadingScanner.css'
@@ -75,6 +76,8 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   const [status, setStatus] = useState('')
   const correctionBusy = useRef(false)
   const [correcting, setCorrecting] = useState(false)
+  const [finishing,setFinishing]=useState(false)
+  const finishBusy=useRef(false)
   const [similar, setSimilar] = useState<{ scanned: string; candidates: string[] } | null>(null)
   const [flash, setFlash] = useState<Flash>('')
   const [torchAvailable, setTorchAvailable] = useState(false)
@@ -328,20 +331,18 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   async function confirmCorrection(originalPartNo: string) {
     if (!similar || !here || correctionBusy.current || syncBusy.current || !navigator.onLine) return
     if (!similar.candidates.includes(originalPartNo) || !oneDifferent(originalPartNo,similar.scanned)) return
-    if (!window.confirm(`ยืนยันว่าฉลากจริงคือ ${similar.scanned} และแก้จาก ${originalPartNo}?`)) return
     correctionBusy.current=true; setCorrecting(true)
     try {
       const q=queueRef.current
       if(q.rows.some(r=>r.route===route && r.date===dateRef.current && !r.synced && !r.rejected)) {setStatus('กรุณาส่งข้อมูลที่ค้างก่อน');return}
       const row: DeliveryRow={id:crypto.randomUUID(),route,date:dateRef.current,dealerCode:here.dealerCode,partNo:similar.scanned,originalPartNo,deliveredAt:new Date().toISOString(),checkinId:here.checkinId,synced:false}
       writeQueue({...q,rows:[...q.rows,row]})
-      setSimilar(null)
       setStatus('กำลังยืนยันการแก้ไข')
       await syncNow()
       const result=queueRef.current.rows.find(r=>r.id===row.id)
-      if(result?.synced){signal('ok');setStatus('แก้ไขและส่งแล้ว '+row.partNo)}
-      else if(result?.rejected){signal('err');setStatus('ไม่อนุญาตให้แก้ไขรายการนี้')}
-      else setStatus('รอยืนยันการแก้ไข กรุณาส่งข้อมูลอีกครั้ง')
+      if(result?.synced){setSimilar(null);signal('ok');setStatus('แก้ไขและส่งแล้ว '+row.partNo)}
+      else if(result?.rejected){setSimilar(null);signal('err');setStatus('ไม่อนุญาตให้แก้ไขรายการนี้')}
+      else {setSimilar(null);setStatus('รอยืนยันการแก้ไข กรุณาส่งข้อมูลอีกครั้ง')}
     } finally {correctionBusy.current=false;setCorrecting(false)}
   }
   async function startCamera() {
@@ -434,7 +435,23 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   const refused = tripRows.filter(r => r.rejected)
   const percent = totalLoaded ? Math.round(totalDone * 100 / totalLoaded) : 0
   const canDeliver = info?.status === 'CONFIRMED' && totalLoaded > 0
-  const allDone = Boolean(info?.completed) || (totalLoaded > 0 && totalDone >= totalLoaded)
+  const allDone = Boolean(info?.completed)
+  const readyFinish = totalLoaded > 0 && totalDone >= totalLoaded && !allDone
+  async function finishDelivery() {
+    if(finishBusy.current || correctionBusy.current || !readyFinish) return
+    finishBusy.current=true;setFinishing(true);stopCamera()
+    try {
+      for(let i=0;i<150 && syncBusy.current;i++) await new Promise(resolve=>setTimeout(resolve,200))
+      if(syncBusy.current) {setSyncMsg('กรุณารอส่งข้อมูล');return}
+      await syncNow()
+      if(queueRef.current.rows.some(r=>r.route===route && r.date===date && !r.synced && !r.rejected) || queueRef.current.checkins.some(c=>c.route===route && c.date===date && !c.synced)){setSyncMsg('ยังส่งข้อมูลไม่ครบ');return}
+      const res=await fetch(`${apiBase}/api/delivery-finish`,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify({route,date}),signal:AbortSignal.timeout(90000)})
+      if(res.status===401){onSessionExpired();return}
+      const data=await res.json();if(!res.ok || !data.completed){setSyncMsg('ยังยืนยันไม่ได้ กรุณาตรวจสอบรายการ');return}
+      setInfo(data);setMode('home');setHere(null);setShopConfirm('');setSyncMsg('');signal('ok')
+    }catch{setSyncMsg('ยังยืนยันไม่ได้ กรุณาลองใหม่')}finally{finishBusy.current=false;setFinishing(false)}
+  }
+  useEffect(()=>{if(mode==='scan' && here && dealers.some(d=>d.dealerCode===here.dealerCode && d.need>0 && d.have>=d.need)) stopCamera()},[mode,here,totalDone,totalLoaded])
   if (mode === 'qr') {
     return <DealerQrScanner allowed={dealers.filter(d => d.need > 0).map(d => d.dealerCode)} onCancel={() => setMode('home')} onFound={onQrFound} />
   }
@@ -450,7 +467,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
       <main className="scanex-loading scanex-load" lang="th">
         <div className="scanex-load__top">
           <header className="scanex-load__bar">
-            <button type="button" className="scanex-load__back" style={backButtonStyle} onClick={leaveDealer}>กลับ</button>
+            <button type="button" className="scanex-load__back" style={backButtonStyle} disabled={correcting || finishing} onClick={leaveDealer}>กลับ</button>
             <h1>ส่งร้าน {here.dealerCode}</h1>
             <span className="scanex-chip">{methodText[here.method]} · {thaiTime(here.at)}</span>
           </header>
@@ -499,7 +516,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
               <h2 id="scanex-similar" style={{ color: '#fbbf24', margin: 0 }}>พบรายการใกล้เคียง</h2>
               <span>สแกนได้: <b>{similar.scanned}</b></span>
               <span>รายการขึ้นรถที่ยังส่งไม่ครบ</span>
-              {similar.candidates.map(part => <div key={part} style={{display:'grid',gap:8}}><b>{part}</b><button type="button" disabled={correcting || syncing || !navigator.onLine} style={{background:'#166534',color:'#fff',minHeight:48,borderRadius:10}} onClick={()=>void confirmCorrection(part)}>ยืนยันแก้ไขและส่ง</button></div>)}
+              {similar.candidates.map(part => <div key={part} style={{display:'grid',gap:8}}><b>{[...part].map((ch,i)=><span key={i} style={ch!==similar.scanned[i]?{color:"#fbbf24",textDecoration:"underline"}:undefined}>{ch}</span>)}</b><button type="button" disabled={correcting || syncing || !navigator.onLine} style={{background:'#166534',color:'#fff',minHeight:48,borderRadius:10}} onClick={()=>void confirmCorrection(part)}>{correcting ? "กำลังยืนยัน…" : "ยืนยันแก้ไขและส่ง"}</button></div>)}
               <p style={{ margin: 0 }}>ยังไม่ได้บันทึกการส่ง กรุณาตรวจสอบฉลาก</p>
               <button type="button" style={backButtonStyle} disabled={correcting} onClick={() => { setSimilar(null); setStatus('ตรวจสอบฉลากแล้วเริ่มสแกนใหม่') }}>กลับ</button>
             </div>
@@ -509,7 +526,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             <DoneMark />
             <strong id="scanex-shop-done" style={doneText}>ส่งครบแล้ว</strong>
             <span style={{ fontSize: '1.2rem', fontWeight: 700 }}>{here.dealerCode}{d?.name ? ` · ${d.name}` : ''}</span>
-            <button type="button" className="scanex-load__confirm" style={{ width: '100%', marginTop: 12, ...(allDone ? backButtonStyle : {}) }} onClick={leaveDealer}>{allDone ? 'กลับหน้ารวม' : 'ไปร้านถัดไป'}</button>
+            <button type="button" className="scanex-load__confirm" style={{ width: '100%', marginTop: 12, ...(allDone ? backButtonStyle : {}) }} onClick={leaveDealer}>{readyFinish || allDone ? 'กลับหน้ารวม' : 'ไปร้านถัดไป'}</button>
           </div>
         </div>}
       </main>
@@ -573,7 +590,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             {waiting > 0 && <small className="scanex-dh__pending">รอส่งข้อมูล {waiting} รายการ</small>}
           </div>
         </>}
-        {canDeliver && <div className="scanex-dh__actions">
+        {canDeliver && !readyFinish && <div className="scanex-dh__actions">
           <button type="button" className="scanex-dh__qr" onClick={() => { unlockSounds(); setNotice(''); setMode('qr') }}>
             <QrIcon />
             <span className="scanex-dh__qr-copy"><strong>สแกน QR ร้าน</strong><small>ถึงร้านแล้วสแกนก่อนส่ง</small></span>
@@ -585,6 +602,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
         </div>}
         {syncMsg && <p className="scanex-load__msg" role="alert">{syncMsg}</p>}
         {refused.length > 0 && <p className="scanex-load__msg">ระบบไม่รับ {refused.length} รายการ</p>}
+        {readyFinish && <button type="button" className="scanex-load__confirm" disabled={finishing || syncing} onClick={()=>void finishDelivery()}>{finishing ? "กำลังยืนยัน…" : "ยืนยันส่งครบทั้งเที่ยว"}</button>}
         {sortedDealers.length > 0 && <h2 className="scanex-dh__heading">ร้านในเที่ยวนี้</h2>}
         {sortedDealers.map(d => {
           const complete = d.need > 0 && d.have >= d.need

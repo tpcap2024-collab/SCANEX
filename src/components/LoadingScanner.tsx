@@ -561,7 +561,7 @@ const syncErrors: Record<string, string> = {
 }
 type Flash = '' | Sound
 // Same Dealer + Part No. read again within this time is the same label still in view.
-const sameLabelHoldMs = 1500
+const sameLabelHoldMs = 800
 // Big start button shown before the camera opens.
 const startStyle = { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: 150, borderRadius: 16 } as const
 function CameraIcon() {
@@ -728,7 +728,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       return
     }
     while (active()) {
-      await sleep(180)
+      await sleep(120)
       const video = videoRef.current, guide = guideRef.current
       if (!active() || !video || !guide || video.readyState < 2) continue
       let labels: HTMLCanvasElement[] = []
@@ -737,13 +737,13 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       try { frame = cropLabel(video, guide); anchors = findAnchorRegions(frame); if (!anchors.length) labels = findPhotoLabels(frame) } catch { labels = []; anchors = [] }
       if (!labels.length && !anchors.length) {
         pendingKey = ''
-        // Label must be out of view ~1 s before the next label is accepted.
-        if (++emptyFrames >= 6) armed = true
+        // Require three consecutive empty frames before rearming.
+        if (++emptyFrames >= 3) armed = true
         setStatus(armed ? 'เล็งฉลากให้อยู่ในกรอบ' : 'เลื่อนไปฉลากถัดไป')
         continue
       }
       emptyFrames = 0
-      if (!armed && Date.now() - lastSeenAt < 1500) continue
+      if (!armed && Date.now() - lastSeenAt < 500) continue
       setStatus('กำลังอ่าน…')
       // Main: Dealer box anchor. Check: fixed label boxes. If both read a field, values must match.
       let byBox: { reading: Reading; anchor: AnchorRead } | null = null

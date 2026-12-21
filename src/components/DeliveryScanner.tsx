@@ -41,7 +41,7 @@ type Mode = 'home' | 'qr' | 'scan'
 type Here = { dealerCode: string; checkinId: string; method: CheckinMethod; at: string }
 type Flash = '' | Sound
 // Same label still in view within this time is not counted again (same as the loading page).
-const sameLabelHoldMs = 4000
+const sameLabelHoldMs = 1500
 const methodText: Record<CheckinMethod, string> = { QR: 'QR', GPS: 'GPS', GPS_OUT: 'GPS นอกรัศมี' }
 function keyOf(dealerCode: string, partNo: string) { return `${dealerCode}|${partNo}` }
 function oneDifferent(a: string, b: string) {

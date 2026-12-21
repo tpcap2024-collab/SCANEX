@@ -43,6 +43,12 @@ type Flash = '' | Sound
 const sameLabelHoldMs = 4000
 const methodText: Record<CheckinMethod, string> = { QR: 'QR', GPS: 'GPS', GPS_OUT: 'GPS นอกรัศมี' }
 function keyOf(dealerCode: string, partNo: string) { return `${dealerCode}|${partNo}` }
+function oneDifferent(a: string, b: string) {
+  if (a.length !== b.length) return false
+  let differences = 0
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && ++differences > 1) return false
+  return differences === 1
+}
 function addDays(day: string, days: number) {
   const d = new Date(`${day}T00:00:00Z`)
   d.setUTCDate(d.getUTCDate() + days)
@@ -67,6 +73,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   const [syncing, setSyncing] = useState(false)
   const [scanning, setScanning] = useState(false)
   const [status, setStatus] = useState('')
+  const [similar, setSimilar] = useState<{ scanned: string; candidates: string[] } | null>(null)
   const [flash, setFlash] = useState<Flash>('')
   const [torchAvailable, setTorchAvailable] = useState(false)
   const [torchOn, setTorchOn] = useState(false)
@@ -248,7 +255,19 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     const key = keyOf(reading.dealerCode, reading.partNo)
     const { loaded, done } = counts(infoRef.current, queueRef.current, day)
     const need = loaded.get(key) ?? 0, have = done.get(key) ?? 0
-    if (!need) { signal('err'); setStatus(`✕ ${reading.partNo} ไม่มีในรายการขึ้นรถของร้านนี้`); return }
+    if (!need) {
+      const candidates = [...loaded].flatMap(([k, count]) => {
+        const [dealer, part] = k.split('|')
+        return dealer === h.dealerCode && count > (done.get(k) ?? 0) && oneDifferent(part, reading.partNo) ? [part] : []
+      }).sort()
+      signal('err')
+      if (candidates.length) {
+        stopCamera()
+        setSimilar({ scanned: reading.partNo, candidates })
+        setStatus('พบรายการใกล้เคียง กรุณาตรวจสอบฉลาก')
+      } else setStatus(`✕ ${reading.partNo} ไม่มีในรายการขึ้นรถของร้านนี้`)
+      return
+    }
     if (have >= need) { signal('dup'); setStatus(`ส่งครบแล้ว ${reading.partNo} (${have}/${need})`); return }
     const row: DeliveryRow = { id: crypto.randomUUID(), route, date: day, dealerCode: reading.dealerCode, partNo: reading.partNo, deliveredAt: new Date().toISOString(), checkinId: h.checkinId, synced: false }
     const q = queueRef.current
@@ -305,7 +324,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     }
   }
   async function startCamera() {
-    if (streamRef.current || !here) return
+    if (streamRef.current || !here || similar) return
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) { setStatus('ต้องเปิดผ่าน HTTPS'); return }
     unlockSounds()
     const id = ++loopId.current
@@ -370,6 +389,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     playSound('ok')
   }
   function leaveDealer() {
+    setSimilar(null)
     stopCamera()
     setShopConfirm('')
     setHere(null)
@@ -452,7 +472,17 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             : <button type="button" className="scanex-load__ghost" onClick={leaveDealer}>ออกจากร้าน (ยังไม่ครบ)</button>}
           {(syncing || waiting > 0) && <small>{syncing ? 'กำลังส่งข้อมูล…' : `รอส่งข้อมูล ${waiting} รายการ`}</small>}
         </footer>
-        {shopConfirm === 'done' && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-shop-done" style={{ background: '#0a1424' }}>
+                  {similar && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-similar" style={{ background: '#0a1424' }}>
+            <div style={{ width: 'min(100%, 420px)', display: 'grid', gap: 12, color: '#f8fafc', background: '#172b43', padding: 16, borderRadius: 14, border: '2px solid #d97706', boxSizing: 'border-box', maxHeight: '85dvh', overflowY: 'auto' }}>
+              <h2 id="scanex-similar" style={{ color: '#fbbf24', margin: 0 }}>พบรายการใกล้เคียง</h2>
+              <span>สแกนได้: <b>{similar.scanned}</b></span>
+              <span>รายการขึ้นรถที่ยังส่งไม่ครบ</span>
+              {similar.candidates.map(part => <div key={part} style={{ fontFamily: 'monospace', fontSize: '1.15rem', overflowWrap: 'anywhere' }}>{[...part].map((ch, i) => <span key={i} style={ch !== similar.scanned[i] ? { color: '#fbbf24', fontWeight: 900, textDecoration: 'underline' } : undefined}>{ch}</span>)}</div>)}
+              <p style={{ margin: 0 }}>ยังไม่ได้บันทึกการส่ง กรุณาตรวจสอบฉลาก</p>
+              <button type="button" style={backButtonStyle} onClick={() => { setSimilar(null); setStatus('ตรวจสอบฉลากแล้วเริ่มสแกนใหม่') }}>กลับ</button>
+            </div>
+          </div>}
+{shopConfirm === 'done' && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-shop-done" style={{ background: '#0a1424' }}>
           <div style={{ display: 'grid', justifyItems: 'center', gap: 14, width: 'min(100%, 420px)', textAlign: 'center' }}>
             <DoneMark />
             <strong id="scanex-shop-done" style={doneText}>ส่งครบแล้ว</strong>

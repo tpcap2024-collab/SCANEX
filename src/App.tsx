@@ -42,12 +42,13 @@ function StatusMark({ done }: { done: boolean }) {
       style={{ display: 'block', width: 'min(5.5rem, 62%)', height: 'auto', maxHeight: '85%', aspectRatio: '1', objectFit: 'contain' }} />
   </span>
 }
+const backButtonStyle = { minHeight: 44, minWidth: 64, paddingInline: 14, borderRadius: 10, border: '1px solid #bae6fd', background: '#e0f2fe', color: '#0f172a', fontWeight: 800, flexShrink: 0 } as const
 function PointsHistory({ points, error, onBack }: { points: Points | null; error: string; onBack: () => void }) {
   const time = (value: string) => Date.parse(value) || 0
   const recent = [...(points?.recent ?? [])].sort((a, b) => time(b.awardedAt) - time(a.awardedAt) || b.tripKey.localeCompare(a.tripKey))
   return <main className="scanex-home" lang="th">
     <header className="scanex-user" style={{ flexWrap: 'wrap', justifyContent: 'flex-start', gap: 12 }}>
-      <button type="button" className="scanex-ghost" autoFocus onClick={onBack}>กลับ</button>
+      <button type="button" className="scanex-ghost" style={backButtonStyle} autoFocus onClick={onBack}>กลับ</button>
       <h1 style={{ margin: 0, fontSize: '1.2rem' }}>ประวัติสะสมแต้ม</h1>
     </header>
     <section className="scanex-points" aria-live="polite">
@@ -115,7 +116,7 @@ function PasswordSettings({ session, onBack, onExpired }: { session: Session; on
     const currentPassword = String(values.get('currentPassword') ?? '')
     const newPassword = String(values.get('newPassword') ?? '')
     if (newPassword !== values.get('confirmPassword')) { setError('รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน'); return }
-    if (newPassword.length < 12 || newPassword.length > 64 || !newPassword.trim()) { setError('ใช้รหัสผ่านใหม่ 12–64 ตัวอักษร'); return }
+    if (newPassword.length < 6 || newPassword.length > 64 || !newPassword.trim()) { setError('ใช้รหัสผ่านใหม่ 6–64 ตัวอักษร'); return }
     if (newPassword === currentPassword) { setError('รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสเดิม'); return }
     submitting.current = true
     setBusy(true)
@@ -140,7 +141,7 @@ function PasswordSettings({ session, onBack, onExpired }: { session: Session; on
   const inputStyle = { display: 'block', width: '100%', boxSizing: 'border-box', minHeight: 44, marginTop: 4, padding: '8px 10px', fontSize: '1rem', color: '#f3f7ff', background: '#0b1526', border: '1px solid #6b819d', borderRadius: 8 } as const
   return <main className="scanex-home" lang="th">
     <header className="scanex-user" style={{ justifyContent: 'flex-start', gap: 12 }}>
-      <button type="button" className="scanex-ghost" style={{ minHeight: 44 }} disabled={busy} onClick={onBack}>กลับ</button>
+      <button type="button" className="scanex-ghost" style={backButtonStyle} disabled={busy} onClick={onBack}>กลับ</button>
       <h1 style={{ margin: 0, fontSize: '1.2rem' }}>ตั้งค่า</h1>
     </header>
     <section className="scanex-points" aria-labelledby="scanex-password-title" style={{ textAlign: 'start' }}>
@@ -148,9 +149,9 @@ function PasswordSettings({ session, onBack, onExpired }: { session: Session; on
       {done ? <p role="status" style={{ color: '#86efac' }}>เปลี่ยนรหัสผ่านแล้ว</p> :
         <form onSubmit={submit} aria-busy={busy} style={{ display: 'grid', gap: 12 }}>
           <label>รหัสผ่านเดิม<input name="currentPassword" type="password" autoComplete="current-password" required minLength={4} maxLength={64} readOnly={busy} style={inputStyle} /></label>
-          <label>รหัสผ่านใหม่<input name="newPassword" type="password" autoComplete="new-password" required minLength={12} maxLength={64} aria-describedby="scanex-password-length" readOnly={busy} style={inputStyle} /></label>
-          <small id="scanex-password-length">12–64 ตัวอักษร</small>
-          <label>ยืนยันรหัสผ่านใหม่<input name="confirmPassword" type="password" autoComplete="new-password" required minLength={12} maxLength={64} readOnly={busy} style={inputStyle} /></label>
+          <label>รหัสผ่านใหม่<input name="newPassword" type="password" autoComplete="new-password" required minLength={6} maxLength={64} aria-describedby="scanex-password-length" readOnly={busy} style={inputStyle} /></label>
+          <small id="scanex-password-length">6–64 ตัวอักษร</small>
+          <label>ยืนยันรหัสผ่านใหม่<input name="confirmPassword" type="password" autoComplete="new-password" required minLength={6} maxLength={64} readOnly={busy} style={inputStyle} /></label>
           {error && <p role="alert" style={{ margin: 0, color: '#fca5a5' }}>{error}</p>}
           <button type="submit" className="scanex-ghost" disabled={busy} style={{ minHeight: 44 }}>{busy ? 'กำลังบันทึก…' : 'บันทึกรหัสผ่าน'}</button>
         </form>}

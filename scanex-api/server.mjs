@@ -117,7 +117,7 @@ function deliveryReply(data) {
     dealers, completed: data?.completed === true, awarded: data?.awarded === true,
   }
 }
-const routes = new Set(['/api/login', '/api/me', '/api/loading-ocr-sync', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync'])
+const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync'])
 let active = 0
 createServer(async (req, res) => {
   const send = (status, data) => {
@@ -166,6 +166,32 @@ createServer(async (req, res) => {
     }
     const session = readToken(req.headers.authorization)
     if (!session) return send(401, { error: 'unauthorized_session' })
+    if (req.url === '/api/change-password') {
+      const currentPassword = body?.currentPassword, newPassword = body?.newPassword
+      const ipKey = `change-ip:${clientIp(req)}`, idKey = `change-id:${session.sub}`
+      if (blocked(ipKey, 20) || blocked(idKey, 5)) return send(429, { error: 'locked' })
+      if (typeof currentPassword !== 'string' || currentPassword.length < 4 || currentPassword.length > 64 ||
+          typeof newPassword !== 'string' || newPassword.length < 12 || newPassword.length > 64 ||
+          !newPassword.trim() || currentPassword === newPassword) return send(400, { error: 'invalid_password' })
+      // Identity is taken only from the verified session, never from the request body.
+      let data
+      try {
+        data = await callGas({ action: 'change_password', employeeId: session.sub, currentPassword, newPassword })
+      } catch {
+        return send(502, { error: 'change_not_confirmed' })
+      }
+      if (data?.ok === true) { failures.delete(idKey); return send(200, { ok: true }) }
+      if (data?.error === 'wrong_password') {
+        recordFailure(ipKey); recordFailure(idKey)
+        return send(403, { error: 'wrong_password' })
+      }
+      if (data?.error === 'locked') return send(429, { error: 'locked' })
+      if (data?.error === 'user_inactive') return send(401, { error: 'user_inactive' })
+      if (data?.error === 'invalid_password') return send(400, { error: 'invalid_password' })
+      if (data?.error === 'reset_pending') return send(409, { error: 'reset_pending' })
+      if (data?.error === 'busy_retry') return send(503, { error: 'busy_retry' })
+      return send(502, { error: 'change_not_confirmed' })
+    }
     if (req.url === '/api/me') {
       const data = await callGas({ action: 'points', employeeId: session.sub })
       if (data?.ok !== true) {

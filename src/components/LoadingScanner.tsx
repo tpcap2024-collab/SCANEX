@@ -586,6 +586,9 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   const streamRef = useRef<MediaStream | null>(null)
   const workerRef = useRef<Worker | null>(null)
   const loopId = useRef(0)
+  const resetEpoch = useRef(0)
+  const focusBusy = useRef(false)
+  const [refocusing, setRefocusing] = useState(false)
   const syncBusy = useRef(false)
   const [rows, setRows] = useState<TestRow[]>(loadRows)
   const rowsRef = useRef(rows)
@@ -736,9 +739,10 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       return
     }
     let exitGeneration = 0
+    let appliedReset = resetEpoch.current
     const monitorVideo = videoRef.current, monitorGuide = guideRef.current
     const stopExitMonitor = monitorVideo && monitorGuide
-      ? startLabelExitMonitor(monitorVideo, monitorGuide, active, () => !armed, () => {
+      ? startLabelExitMonitor(monitorVideo, monitorGuide, active, () => !armed && !focusBusy.current && appliedReset === resetEpoch.current, () => {
           armed = true; emptyFrames = 0; pendingKey = ''; exitGeneration++
         }) : () => undefined
     try {
@@ -746,7 +750,15 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       await sleep(50)
       const video = videoRef.current, guide = guideRef.current
       if (!active() || !video || !guide || video.readyState < 2) continue
-      const capturedGeneration = exitGeneration
+        if (focusBusy.current) continue
+        if (appliedReset !== resetEpoch.current) {
+          appliedReset = resetEpoch.current
+          pendingKey = ''; emptyFrames = 0; exitGeneration++
+          // Preserve lastKey and lock. A refocus is not evidence of a new item.
+          if (lastKey) armed = false
+        }
+        const capturedReset = resetEpoch.current
+        const capturedGeneration = exitGeneration
       let labels: HTMLCanvasElement[] = []
       let anchors: AnchorRead[] = []
       let frame: HTMLCanvasElement | null = null
@@ -765,18 +777,18 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       let byBox: { reading: Reading; anchor: AnchorRead } | null = null
       let byLabel: { reading: Reading; label: HTMLCanvasElement } | null = null
       try {
-        if (anchors.length) byBox = await readAnchors(worker, anchors, active)
+        if (anchors.length) byBox = await readAnchors(worker, anchors, () => active() && capturedReset === resetEpoch.current)
         const box = byBox?.reading
         const boxComplete = Boolean(box && !box.conflict && box.dealerCode && box.partNo)
         // V22: only a unique anchor with two high-confidence exact first reads qualifies.
-    if (active() && !box?.conflict && !(anchors.length === 1 && boxComplete && box?.fast)) {
+    if (active() && capturedReset === resetEpoch.current && !box?.conflict && !(anchors.length === 1 && boxComplete && box?.fast)) {
           if (anchors.length && frame) labels = findPhotoLabels(frame)
           // Box read complete: one quick cross-check with fixed boxes. Otherwise: full label-edge read.
-          if (labels.length) byLabel = await readLabels(worker, boxComplete ? labels.slice(0, 1) : labels, active, !boxComplete)
+          if (labels.length) byLabel = await readLabels(worker, boxComplete ? labels.slice(0, 1) : labels, () => active() && capturedReset === resetEpoch.current, !boxComplete)
         }
       } catch { byBox = null; byLabel = null }
       if (!active()) return
-      if (capturedGeneration !== exitGeneration) continue
+      if (capturedGeneration !== exitGeneration || capturedReset !== resetEpoch.current) continue
       const a = byBox?.reading, b = byLabel?.reading
       const disagree = (x?: string, y?: string) => Boolean(x && y && x !== y)
       const reading: Reading | null = a || b ? {
@@ -855,6 +867,29 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       if (id !== loopId.current) return
       stopCamera()
       setStatus(cameraError(error))
+    }
+  }
+  async function resetAndRefocus() {
+    const track = streamRef.current?.getVideoTracks()[0]
+    if (!track || focusBusy.current || repeatAnswer.current) return
+    const id = loopId.current
+    focusBusy.current = true; setRefocusing(true)
+    resetEpoch.current++
+    setFlash(''); setStatus('กำลังโฟกัสใหม่…')
+    try {
+      const caps = track.getCapabilities?.() as (MediaTrackCapabilities & { focusMode?: string[] }) | undefined
+      const modes = caps?.focusMode ?? []
+      if (modes.includes('single-shot')) {
+        try { await track.applyConstraints({ ...track.getConstraints(), advanced: [{ focusMode: 'single-shot' }] } as unknown as MediaTrackConstraints) } catch { /* device may refuse */ }
+        await new Promise(resolve => window.setTimeout(resolve, 250))
+      }
+      if (id === loopId.current && modes.includes('continuous')) {
+        await track.applyConstraints({ ...track.getConstraints(), advanced: [{ focusMode: 'continuous' }] } as unknown as MediaTrackConstraints)
+      }
+    } catch { /* keep scanning on devices without focus control */ }
+    finally {
+      focusBusy.current = false; setRefocusing(false)
+      if (id === loopId.current) setStatus('เล็งฉลากให้อยู่ในกรอบ')
     }
   }
   async function toggleTorch() {
@@ -1049,7 +1084,8 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
             </div>}
             {scanning
               ? <div className="scanex-load__row">
-                  <button type="button" style={{ flex: 2 }} onClick={stopCamera}>หยุดสแกน</button>
+                  <button type="button" style={{ flex: 2, minWidth: 0, minHeight: 48, background: '#b91c1c', color: '#fff' }} onClick={stopCamera}>หยุดสแกน</button>
+                  <button type="button" style={{ flex: 2, minWidth: 0, minHeight: 48, background: '#bae6fd', color: '#0f172a' }} disabled={refocusing || !!repeat} onClick={() => void resetAndRefocus()}>{refocusing ? 'กำลังโฟกัส…' : 'รีเซ็ต / โฟกัส'}</button>
                   {torchAvailable && <button type="button" style={{ flex: 1 }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
                 </div>
               : <button type="button" disabled={busy} onClick={() => void startCamera()} style={startStyle}>

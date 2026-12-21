@@ -9,6 +9,13 @@ import { unlockSounds } from './sound'
 import { bangkokDate, thaiDate } from './trip'
 import './App.css'
 import { HOME_TTL, homeKey, readHome, writeHome, clearHome, expireHome } from './cache'
+type Theme = 'dark' | 'light'
+type ThemeSettings = { theme: Theme; onThemeChange: (theme: Theme) => void }
+const themeKey = 'scanex-display-theme'
+function loadTheme(): Theme {
+  try { return window.localStorage.getItem(themeKey) === 'light' ? 'light' : 'dark' }
+  catch { return 'dark' }
+}
 type View = 'home' | 'route' | 'load' | 'deliver' | 'list'
 type Points = { total: number; trips: number; recent: { tripKey: string; points: number; awardedAt: string }[] }
 const loginErrors: Record<string, string> = {
@@ -37,16 +44,16 @@ function MenuIcon({ kind }: { kind: 'load' | 'deliver' | 'list' | 'report' }) {
 }
 const statusTileStyle = { position: 'relative', overflow: 'hidden', opacity: 1 } as const
 function StatusMark({ done }: { done: boolean }) {
-  return <span aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', borderRadius: 'inherit', background: done ? 'rgba(6, 40, 22, .78)' : 'rgba(9, 20, 38, .82)', pointerEvents: 'none' }}>
+  return <span aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', borderRadius: 'inherit', background: done ? 'var(--scanex-done-overlay, rgba(6, 40, 22, .78))' : 'var(--scanex-lock-overlay, rgba(9, 20, 38, .82))', pointerEvents: 'none' }}>
     <img src={homeIcons[done ? 'done' : 'lock']} alt="" draggable={false} width={88} height={88}
       style={{ display: 'block', width: 'min(5.5rem, 62%)', height: 'auto', maxHeight: '85%', aspectRatio: '1', objectFit: 'contain' }} />
   </span>
 }
 const backButtonStyle = { minHeight: 44, minWidth: 64, paddingInline: 14, borderRadius: 10, border: '1px solid #bae6fd', background: '#e0f2fe', color: '#0f172a', fontWeight: 800, flexShrink: 0 } as const
-function PointsHistory({ points, error, onBack }: { points: Points | null; error: string; onBack: () => void }) {
+function PointsHistory({ points, error, onBack, theme }: { theme: Theme; points: Points | null; error: string; onBack: () => void }) {
   const time = (value: string) => Date.parse(value) || 0
   const recent = [...(points?.recent ?? [])].sort((a, b) => time(b.awardedAt) - time(a.awardedAt) || b.tripKey.localeCompare(a.tripKey))
-  return <main className="scanex-home" lang="th">
+  return <main className="scanex-home" data-scanex-theme={theme} lang="th">
     <header className="scanex-user" style={{ flexWrap: 'wrap', justifyContent: 'flex-start', gap: 12 }}>
       <button type="button" className="scanex-ghost" style={backButtonStyle} autoFocus onClick={onBack}>กลับ</button>
       <h1 style={{ margin: 0, fontSize: '1.2rem' }}>ประวัติสะสมแต้ม</h1>
@@ -102,7 +109,7 @@ function Login({ notice, onLogin }: { notice: string; onLogin: (session: Session
     </main>
   )
 }
-function PasswordSettings({ session, onBack, onExpired }: { session: Session; onBack: () => void; onExpired: () => void }) {
+function PasswordSettings({ session, onBack, onExpired, theme, onThemeChange }: ThemeSettings & { session: Session; onBack: () => void; onExpired: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [done, setDone] = useState(false)
@@ -138,27 +145,34 @@ function PasswordSettings({ session, onBack, onExpired }: { session: Session; on
       setBusy(false)
     }
   }
-  const inputStyle = { display: 'block', width: '100%', boxSizing: 'border-box', minHeight: 44, marginTop: 4, padding: '8px 10px', fontSize: '1rem', color: '#f3f7ff', background: '#0b1526', border: '1px solid #6b819d', borderRadius: 8 } as const
-  return <main className="scanex-home" lang="th">
+  const inputStyle = { display: 'block', width: '100%', boxSizing: 'border-box', minHeight: 44, marginTop: 4, padding: '8px 10px', fontSize: '1rem', color: 'var(--scanex-field-text, #f3f7ff)', background: 'var(--scanex-field-bg, #0b1526)', border: '1px solid var(--scanex-field-border, #6b819d)', borderRadius: 8 } as const
+  return <main className="scanex-home" data-scanex-theme={theme} lang="th">
     <header className="scanex-user" style={{ justifyContent: 'flex-start', gap: 12 }}>
       <button type="button" className="scanex-ghost" style={backButtonStyle} disabled={busy} onClick={onBack}>กลับ</button>
       <h1 style={{ margin: 0, fontSize: '1.2rem' }}>ตั้งค่า</h1>
     </header>
+    <fieldset className="scanex-theme-picker">
+      <legend>ธีมหน้าจอ</legend>
+      <div className="scanex-theme-picker__options">
+        <label><input type="radio" name="scanex-theme" value="dark" checked={theme === 'dark'} onChange={() => onThemeChange('dark')} />มืด</label>
+        <label><input type="radio" name="scanex-theme" value="light" checked={theme === 'light'} onChange={() => onThemeChange('light')} />สว่าง</label>
+      </div>
+    </fieldset>
     <section className="scanex-points" aria-labelledby="scanex-password-title" style={{ textAlign: 'start' }}>
       <h2 id="scanex-password-title">เปลี่ยนรหัสผ่าน</h2>
-      {done ? <p role="status" style={{ color: '#86efac' }}>เปลี่ยนรหัสผ่านแล้ว</p> :
+      {done ? <p role="status" style={{ color: 'var(--scanex-success, #86efac)' }}>เปลี่ยนรหัสผ่านแล้ว</p> :
         <form onSubmit={submit} aria-busy={busy} style={{ display: 'grid', gap: 12 }}>
           <label>รหัสผ่านเดิม<input name="currentPassword" type="password" autoComplete="current-password" required minLength={4} maxLength={64} readOnly={busy} style={inputStyle} /></label>
           <label>รหัสผ่านใหม่<input name="newPassword" type="password" autoComplete="new-password" required minLength={6} maxLength={64} aria-describedby="scanex-password-length" readOnly={busy} style={inputStyle} /></label>
           <small id="scanex-password-length">6–64 ตัวอักษร</small>
           <label>ยืนยันรหัสผ่านใหม่<input name="confirmPassword" type="password" autoComplete="new-password" required minLength={6} maxLength={64} readOnly={busy} style={inputStyle} /></label>
-          {error && <p role="alert" style={{ margin: 0, color: '#fca5a5' }}>{error}</p>}
+          {error && <p role="alert" style={{ margin: 0, color: 'var(--scanex-error, #fca5a5)' }}>{error}</p>}
           <button type="submit" className="scanex-ghost" disabled={busy} style={{ minHeight: 44 }}>{busy ? 'กำลังบันทึก…' : 'บันทึกรหัสผ่าน'}</button>
         </form>}
     </section>
   </main>
 }
-function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenList, onLogout, onExpired }: {
+function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenList, onLogout, onExpired, theme, onThemeChange }: ThemeSettings & {
   session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onOpenDeliver: () => void; onOpenList: () => void; onLogout: () => void; onExpired: () => void
 }) {
   const [day, setDay] = useState(bangkokDate())
@@ -222,10 +236,10 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
   function guard(allowed: boolean, action: () => void) {
     if (allowed && day === bangkokDate() && session.exp * 1000 > Date.now()) action()
   }
-  if (showSettings) return <PasswordSettings session={session} onBack={() => setShowSettings(false)} onExpired={onExpired} />
-  if (showPointsHistory) return <PointsHistory points={points} error={pointsError} onBack={() => setShowPointsHistory(false)} />
+  if (showSettings) return <PasswordSettings theme={theme} onThemeChange={onThemeChange} session={session} onBack={() => setShowSettings(false)} onExpired={onExpired} />
+  if (showPointsHistory) return <PointsHistory theme={theme} points={points} error={pointsError} onBack={() => setShowPointsHistory(false)} />
   return (
-    <main className="scanex-home" data-scanex-update-safe="true" lang="th">
+    <main className="scanex-home" data-scanex-update-safe="true" data-scanex-theme={theme} lang="th">
       <header className="scanex-user" style={{ flexWrap: 'wrap', gap: 12 }}>
         <div style={{ flex: '1 1 9rem', minWidth: 0, overflowWrap: 'anywhere' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
@@ -289,6 +303,11 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
   )
 }
 function App() {
+  const [theme, setTheme] = useState<Theme>(loadTheme)
+  function changeTheme(next: Theme) {
+    setTheme(next)
+    try { window.localStorage.setItem(themeKey, next) } catch { /* Apply for this session. */ }
+  }
   const [session, setSession] = useState(loadSession)
   const [route, setRoute] = useState(() => (loadSession() ? loadRoute() : ''))
   const [view, setView] = useState<View>('home')
@@ -333,7 +352,7 @@ function App() {
   if (view === 'list' && route) {
     return <PartsList route={route} token={session.token} onBack={() => setView('home')} onSessionExpired={expired} />
   }
-  return <Home key={`${session.employeeId}:${route}`} session={session} route={route}
+  return <Home theme={theme} onThemeChange={changeTheme} key={`${session.employeeId}:${route}`} session={session} route={route}
     onScanRoute={() => { unlockSounds(); setView('route') }}
     onOpenLoad={() => setView('load')}
     onOpenDeliver={() => { unlockSounds(); setView('deliver') }}

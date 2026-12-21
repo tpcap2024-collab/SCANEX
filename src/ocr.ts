@@ -3,8 +3,8 @@
 import type { Worker } from 'tesseract.js'
 export type Reading = { dealerCode: string; partNo: string; ocrText: string; conflict?: boolean; fast?: boolean }
 // Lower resolution = faster OCR. Text inside the guide still needs ~20px height.
-export const cameraWidth = 1280
-export const cameraHeight = 720
+export const cameraWidth = 1920
+export const cameraHeight = 1080
 const guideMaxWidth = 960
 function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
   const v = video.getBoundingClientRect()

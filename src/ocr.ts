@@ -49,8 +49,9 @@ function findLabelQuads(data: Uint8ClampedArray, w: number, h: number): Quad[] {
   let largest: { quad: Quad; area: number; score: number } | null = null
   let shaped: { quad: Quad; area: number; score: number } | null = null
   const thresholds = [...new Set([165, 135, 195, p90 - 15, p90 - 30, p90 - 50].map(t => Math.round(t)).filter(t => t >= 60 && t <= 230))]
+  const mask = new Uint8Array(w * h)
   for (const threshold of thresholds) {
-    const mask = new Uint8Array(w * h)
+    mask.fill(0)
     for (let i = 0; i < mask.length; i++) {
       const p = i * 4
       const r = data[p], g = data[p + 1], b = data[p + 2]
@@ -131,13 +132,18 @@ function squareToQuad(q: Quad) {
 function warpQuad(src: Uint8ClampedArray, sw: number, sh: number, quad: Quad, W: number, H: number) {
   const m = squareToQuad(quad)
   const out = new Uint8ClampedArray(W * H * 4)
+  const ax = new Float64Array(W), dx = new Float64Array(W), gx = new Float64Array(W)
+  for (let i = 0; i < W; i++) {
+    const u = (i + 0.5) / W
+    ax[i] = m.a * u; dx[i] = m.d * u; gx[i] = m.g * u
+  }
   for (let j = 0; j < H; j++) {
     const v = (j + 0.5) / H
+    const bv = m.b * v, ev = m.e * v, hv = m.h * v
     for (let i = 0; i < W; i++) {
-      const u = (i + 0.5) / W
-      const z = m.g * u + m.h * v + 1
-      let x = (m.a * u + m.b * v + m.c) / z - 0.5
-      let y = (m.d * u + m.e * v + m.f) / z - 0.5
+      const z = gx[i] + hv + 1
+      let x = (ax[i] + bv + m.c) / z - 0.5
+      let y = (dx[i] + ev + m.f) / z - 0.5
       x = Math.max(0, Math.min(sw - 1.001, x)); y = Math.max(0, Math.min(sh - 1.001, y))
       const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0
       const p00 = (y0 * sw + x0) * 4, p10 = p00 + 4, p01 = p00 + sw * 4, p11 = p01 + 4
@@ -210,8 +216,9 @@ function findDealerAnchors(data: Uint8ClampedArray, w: number, h: number): Quad[
     ...[paper - 12, paper - 25, paper - 40, paper - 55, paper - 70, paper - 90].filter(t => t >= 45).map(threshold => ({ threshold, adaptive: 0 })),
     ...[4, 8, 14, 22].map(adaptive => ({ threshold: Math.max(45, paper - 110), adaptive })),
   ]
+  const mask = new Uint8Array(w * h)
   for (const { threshold, adaptive } of passes) {
-    const mask = new Uint8Array(w * h)
+    mask.fill(0)
     for (let i = 0; i < mask.length; i++) {
       if (gray[i] >= threshold && (!adaptive || gray[i] >= localMean[i] - adaptive)) mask[i] = 1
     }
@@ -363,9 +370,10 @@ function findDealerBox(data: Uint8ClampedArray, w: number, h: number): Rect | nu
   const paper = pct(0.95)
   const queue = new Int32Array(w * h)
   let best: { r: Rect; score: number } | null = null
+  const mask = new Uint8Array(w * h)
   for (const threshold of [paper - 10, paper - 25, paper - 40, paper - 55, paper - 70, paper - 85]) {
     if (threshold < 50) continue
-    const mask = new Uint8Array(w * h)
+    mask.fill(0)
     for (let i = 0; i < mask.length; i++) if (gray[i] >= threshold) mask[i] = 1
     for (let i = 0; i < mask.length; i++) {
       if (!mask[i]) continue

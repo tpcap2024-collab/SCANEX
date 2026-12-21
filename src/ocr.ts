@@ -5,7 +5,7 @@ export type Reading = { dealerCode: string; partNo: string; ocrText: string; con
 // Lower resolution = faster OCR. Text inside the guide still needs ~20px height.
 export const cameraWidth = 1920
 export const cameraHeight = 1080
-const guideMaxWidth = 960
+const guideMaxWidth = 1280
 function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
   const v = video.getBoundingClientRect()
   const g = guide.getBoundingClientRect()

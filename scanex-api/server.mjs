@@ -99,6 +99,7 @@ function validCheckins(list) {
 function validDeliveries(list) {
   return Array.isArray(list) && list.length <= 100 && list.every(r => r && typeof r.id === 'string' && uuidPattern.test(r.id) &&
     typeof r.dealerCode === 'string' && dealerPattern.test(r.dealerCode) && typeof r.partNo === 'string' && partPattern.test(r.partNo) &&
+    (r.originalPartNo === undefined || (typeof r.originalPartNo === 'string' && partPattern.test(r.originalPartNo) && r.originalPartNo.length === r.partNo.length && [...r.originalPartNo].filter((ch,i)=>ch!==r.partNo[i]).length===1)) &&
     isoOk(r.deliveredAt) && (r.checkinId === undefined || r.checkinId === '' || (typeof r.checkinId === 'string' && uuidPattern.test(r.checkinId))))
 }
 // Delivery may finish after midnight: allow the loading date of today or the 2 days before.
@@ -259,7 +260,7 @@ createServer(async (req, res) => {
       if (!p || !deliveryDateOk(p.date)) return send(400, { error: 'invalid_trip' })
       if (!validCheckins(body?.checkins) || !validDeliveries(body?.rows)) return send(400, { error: 'invalid_rows' })
       const checkins = body.checkins.map(({ id, dealerCode, method, checkedAt, lat, lng, accuracy }) => ({ id, dealerCode, method, checkedAt, lat: lat ?? null, lng: lng ?? null, accuracy: accuracy ?? null }))
-      const rows = body.rows.map(({ id, dealerCode, partNo, deliveredAt, checkinId }) => ({ id, dealerCode, partNo, deliveredAt, checkinId: checkinId ?? '' }))
+      const rows = body.rows.map(({ id, dealerCode, partNo, deliveredAt, checkinId, originalPartNo }) => ({ id, dealerCode, partNo, deliveredAt, checkinId: checkinId ?? '', originalPartNo }))
       const data = await callGas({ action: 'delivery_sync', employeeId: session.sub, ...p, checkins, rows })
       if (data?.ok !== true) {
         if (data?.error === 'user_inactive') return send(401, { error: 'user_inactive' })

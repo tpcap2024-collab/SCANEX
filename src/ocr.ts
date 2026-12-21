@@ -1,7 +1,7 @@
 // Label OCR shared by the delivery page. Copied unchanged from LoadingScanner.tsx (which still keeps its own copy,
 // so the tested loading page is not touched). readFrame() = one frame of LoadingScanner's scan loop.
 import type { Worker } from 'tesseract.js'
-export type Reading = { dealerCode: string; partNo: string; ocrText: string; conflict?: boolean }
+export type Reading = { dealerCode: string; partNo: string; ocrText: string; conflict?: boolean; fast?: boolean }
 // Lower resolution = faster OCR. Text inside the guide still needs ~20px height.
 export const cameraWidth = 1280
 export const cameraHeight = 720
@@ -506,11 +506,12 @@ function parsePartLoose(text: string) {
 }
 // Confidence is a retry signal, not proof that a code is correct.
 const ocrRetryThreshold = 75
+const fastOcrThreshold = 95
 async function readOcrField(worker: Worker, crop: HTMLCanvasElement, parse: (text: string) => string, active: () => boolean) {
   const { data: first } = await worker.recognize(crop)
   if (!active()) return null
   const original = parse(first.text)
-  if (original && first.confidence >= ocrRetryThreshold) return { value: original, raw: first.text.trim(), conflict: false }
+  if (original && first.confidence >= ocrRetryThreshold) return { value: original, raw: first.text.trim(), conflict: false, fast: first.confidence >= fastOcrThreshold && first.text.trim().toUpperCase() === original }
   const adjusted = contrastVariant(crop)
   if (!adjusted) return { value: '', raw: first.text.trim(), conflict: false }
   const { data: retry } = await worker.recognize(adjusted)
@@ -579,7 +580,7 @@ async function readAnchors(worker: Worker, anchors: AnchorRead[], active: () => 
     if (!dealer || !active()) return null
     const part = await readOcrField(worker, anchor.part, parsePartLoose, active)
     if (!part || !active()) return null
-    const reading: Reading = { dealerCode: dealer.value, partNo: part.value, ocrText: `box: ${dealer.raw}\nbox: ${part.raw}`, conflict: dealer.conflict || part.conflict }
+    const reading: Reading = { dealerCode: dealer.value, partNo: part.value, ocrText: `box: ${dealer.raw}\nbox: ${part.raw}`, conflict: dealer.conflict || part.conflict, fast: dealer.fast === true && part.fast === true }
     if (!reading.conflict && reading.dealerCode && reading.partNo) return { reading, anchor }
     if (!fallback || reading.dealerCode || reading.partNo) fallback = { reading, anchor }
   }
@@ -613,7 +614,8 @@ export async function readFrame(worker: Worker, video: HTMLVideoElement, guide: 
     if (anchors.length) byBox = await readAnchors(worker, anchors, active)
     const box = byBox?.reading
     const boxComplete = Boolean(box && !box.conflict && box.dealerCode && box.partNo)
-    if (active() && !box?.conflict) {
+    // V22: only a unique anchor with two high-confidence exact first reads qualifies.
+    if (active() && !box?.conflict && !(anchors.length === 1 && boxComplete && box?.fast)) {
       if (anchors.length && frame) labels = findPhotoLabels(frame)
       if (labels.length) byLabel = await readLabels(worker, boxComplete ? labels.slice(0, 1) : labels, active, !boxComplete)
     }
@@ -627,6 +629,6 @@ export async function readFrame(worker: Worker, video: HTMLVideoElement, guide: 
     ocrText: [a?.ocrText, b?.ocrText].filter(Boolean).join('\n'),
     conflict: Boolean(a?.conflict || b?.conflict || disagree(a?.dealerCode, b?.dealerCode) || disagree(a?.partNo, b?.partNo)),
   } : null
-  const confirmed = Boolean(reading && !reading.conflict && a && b && a.dealerCode && a.partNo && a.dealerCode === b.dealerCode && a.partNo === b.partNo)
+  const confirmed = Boolean(reading && !reading.conflict && a && a.dealerCode && a.partNo && ((anchors.length === 1 && a.fast && !b) || (b && a.dealerCode === b.dealerCode && a.partNo === b.partNo)))
   return { kind: 'read', reading, confirmed }
 }

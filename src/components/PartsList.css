@@ -83,9 +83,15 @@
 }
 .scanex-parts-list .scanex-pl__dealer > summary::-webkit-details-marker { display: none; }
 .scanex-parts-list .scanex-pl__dealer > summary::marker { content: ""; }
-.scanex-parts-list .scanex-pl__identity { justify-items: start; text-align: start; min-width: 0; }
+.scanex-parts-list .scanex-pl__identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: start;
+  min-width: 0;
+}
 .scanex-parts-list .scanex-pl__code { border-radius: 6px; background: #354963; color: var(--pl-ink); overflow-wrap: anywhere; max-width: 100%; box-sizing: border-box; }
-.scanex-parts-list .scanex-pl__name { font-weight: 800; overflow-wrap: anywhere; }
+.scanex-parts-list .scanex-pl__name { min-width: 0; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .scanex-parts-list .scanex-pl__chevron { color: var(--pl-muted); }
 .scanex-parts-list .scanex-pl__dealer[open] .scanex-pl__chevron { transform: rotate(180deg); }
 .scanex-parts-list .scanex-pl__parts { margin: 0; padding: 0 12px; list-style: none; }
@@ -105,11 +111,9 @@
   margin: 4px 0 12px;
   color: var(--pl-ink);
 }
-.scanex-parts-list .scanex-pl__identity {
-  display: grid;
-  gap: 5px;
-}
 .scanex-parts-list .scanex-pl__code {
+  flex: none;
+  white-space: nowrap;
   padding: 2px 7px;
   font-size: .75rem;
   font-weight: 800;

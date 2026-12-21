@@ -5,7 +5,9 @@ import { VitePWA } from 'vite-plugin-pwa'
 export default defineConfig({
   base: './',
   plugins: [react(), VitePWA({
-    registerType: 'autoUpdate',
+    registerType: 'prompt',
+    injectRegister: false,
+    workbox: { skipWaiting: false, clientsClaim: true },
     manifest: {
       name: 'SCANEX - Smart Scanning & Delivery Verification System',
       short_name: 'SCANEX',

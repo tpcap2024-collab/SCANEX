@@ -6,7 +6,7 @@ import './DeliveryScanner.css'
 import './DealerGroup.css'
 import './DeliveryHome.css'
 import DealerQrScanner from './DealerQrScanner'
-import { cameraError, cameraHeight, cameraWidth, createOcrWorker, readFrame, releaseWorker, type Reading } from '../ocr'
+import { cameraError, cameraHeight, cameraWidth, createOcrWorker, startLabelExitMonitor, readFrame, releaseWorker, type Reading } from '../ocr'
 import { playSound, unlockSounds, type Sound } from '../sound'
 import { bangkokDate, thaiDate, thaiTime } from '../trip'
 import {
@@ -295,16 +295,25 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
       if (active()) { setStatus('โหลดตัวอ่านไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วเปิดกล้องใหม่'); stopCamera() }
       return
     }
+    let exitGeneration = 0
+    const monitorVideo = videoRef.current, monitorGuide = guideRef.current
+    const stopExitMonitor = monitorVideo && monitorGuide
+      ? startLabelExitMonitor(monitorVideo, monitorGuide, active, () => !armed, () => {
+          armed = true; emptyFrames = 0; pendingKey = ''; exitGeneration++
+        }) : () => undefined
+    try {
     while (active()) {
       await sleep(80)
       const video = videoRef.current, guide = guideRef.current
       if (!active() || !video || !guide || video.readyState < 2) continue
+      const capturedGeneration = exitGeneration
       const frame = await readFrame(worker, video, guide, active, () => {
         const go = armed || Date.now() - lastSeenAt >= 200
         if (go) setStatus('กำลังอ่าน…')
         return go
       })
       if (!frame || !active()) return
+      if (capturedGeneration !== exitGeneration) continue
       if (frame.kind === 'empty') {
         pendingKey = ''
         if (++emptyFrames >= 3) armed = true
@@ -321,12 +330,13 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
         if (pendingKey !== key) { pendingKey = key; setStatus('กำลังยืนยัน…'); continue }
         pendingKey = ''
       }
-      if (key === lastKey && (!armed || Date.now() - lastSeenAt < sameLabelHoldMs)) { lastSeenAt = Date.now(); continue }
+      if (key === lastKey && (!armed || Date.now() - lastSeenAt < sameLabelHoldMs)) { if (!armed) lastSeenAt = Date.now(); continue }
       armed = false
       lastKey = key
       lastSeenAt = Date.now()
       handleReading(reading)
     }
+    } finally { stopExitMonitor() }
   }
   async function confirmCorrection(originalPartNo: string) {
     if (!similar || !here || correctionBusy.current || syncBusy.current || !navigator.onLine) return

@@ -846,6 +846,28 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       setTorchOn(next)
     } catch { setTorchAvailable(false) }
   }
+  async function clearRows() {
+    if (deleteBusy.current || syncBusy.current || busy || locked || !tripRows.length || tripRows.some(r=>r.locked)) return
+    if (tripRows.length > 1500) { setMessage('ล้างได้ครั้งละไม่เกิน 1500 ชิ้น'); return }
+    if (!window.confirm(`ล้างรายการทั้งหมด ${tripRows.length} ชิ้นในเครื่องนี้?`)) return
+    stopCamera()
+    const ids = new Set(rowsRef.current.filter(isThisTrip).map(r=>r.id))
+    deleteBusy.current = true
+    setDeleting(true)
+    setMessage('')
+    try {
+      const response = await fetch(`${apiBase}/api/loading-clear`, {
+        method:'POST', headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
+        body:JSON.stringify({scanIds:[...ids],route,date:tripDate}),signal:AbortSignal.timeout(90000),
+      })
+      const data = await response.json().catch(()=>({}))
+      if(response.status===401){onSessionExpired();return}
+      if(!response.ok || data.ok!==true){setMessage('ล้างไม่สำเร็จ กรุณาลองใหม่');return}
+      saveRows(rowsRef.current.filter(r=>!ids.has(r.id)))
+      setStatus('')
+    } catch {setMessage('ยังยืนยันการล้างไม่ได้ กรุณาลองใหม่')}
+    finally {deleteBusy.current=false;setDeleting(false)}
+  }
   async function deleteRow(row: TestRow) {
     if (deleteBusy.current || syncBusy.current || busy || locked || row.locked || !isThisTrip(row)) return
     if (!window.confirm(`ยืนยันลบรายการ ${row.partNo}?`)) return
@@ -964,7 +986,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   // Confirmed trip: only a big "ยืนยันแล้ว" in the middle of the screen.
   if (locked) {
     return (
-      <main className="scanex-loading scanex-load" lang="th">
+      <main className="scanex-loading scanex-load scanex-loading-work" lang="th">
         <div className="scanex-load__top">
           <header className="scanex-load__bar">
             <button type="button" className="scanex-load__back" style={backButtonStyle} onClick={onBack}>กลับ</button>
@@ -980,7 +1002,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     )
   }
   return (
-    <main className="scanex-loading scanex-load" lang="th">
+    <main className="scanex-loading scanex-load scanex-loading-work" lang="th">
       {/* Pinned top: back, title, Route + date, camera, status and scan buttons. */}
       <div className="scanex-load__top">
         <header className="scanex-load__bar">
@@ -1026,6 +1048,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         </div>
         <div className="scanex-load__listhead">
           <h2>รายการตามร้าน</h2>
+            {tripRows.length > 0 && <button type="button" className="scanex-load__clear" disabled={busy || tripRows.some(r=>r.locked)} onClick={()=>void clearRows()}>ล้าง</button>}
         </div>
         {locked
           ? sheetGroups.map(group => <details key={group.dealerCode} className="scanex-group scanex-dg">

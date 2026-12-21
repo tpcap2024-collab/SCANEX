@@ -5,7 +5,7 @@ import './DealerGroup.css'
 import { apiBase, queueKey } from '../session'
 import { playSound, unlockSounds, type Sound } from '../sound'
 import { bangkokDate, confirmTrip, countParts, fetchTrip, groupByDealer, thaiDate, thaiTime, tripErrors, type TripInfo, type TripItem } from '../trip'
-type Reading = { dealerCode: string; partNo: string; ocrText: string; conflict?: boolean }
+type Reading = { dealerCode: string; partNo: string; ocrText: string; conflict?: boolean; fast?: boolean }
 type TestRow = { id: string; dealerCode: string; partNo: string; scannedAt: string; synced: boolean; route?: string; stickerNo?: string; locked?: boolean }
 function loadRows(): TestRow[] {
   try {
@@ -522,11 +522,12 @@ function parsePartLoose(text: string) {
 }
 // Confidence is a retry signal, not proof that a code is correct.
 const ocrRetryThreshold = 75
+const fastOcrThreshold = 95
 async function readOcrField(worker: Worker, crop: HTMLCanvasElement, parse: (text: string) => string, active: () => boolean) {
   const { data: first } = await worker.recognize(crop)
   if (!active()) return null
   const original = parse(first.text)
-  if (original && first.confidence >= ocrRetryThreshold) return { value: original, raw: first.text.trim(), conflict: false }
+  if (original && first.confidence >= ocrRetryThreshold) return { value: original, raw: first.text.trim(), conflict: false, fast: first.confidence >= fastOcrThreshold && first.text.trim().toUpperCase() === original }
   const adjusted = contrastVariant(crop)
   if (!adjusted) return { value: '', raw: first.text.trim(), conflict: false }
   const { data: retry } = await worker.recognize(adjusted)
@@ -703,7 +704,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       if (!dealer || !active()) return null
       const part = await readOcrField(worker, anchor.part, parsePartLoose, active)
       if (!part || !active()) return null
-      const reading: Reading = { dealerCode: dealer.value, partNo: part.value, ocrText: `box: ${dealer.raw}\nbox: ${part.raw}`, conflict: dealer.conflict || part.conflict }
+      const reading: Reading = { dealerCode: dealer.value, partNo: part.value, ocrText: `box: ${dealer.raw}\nbox: ${part.raw}`, conflict: dealer.conflict || part.conflict, fast: dealer.fast === true && part.fast === true }
       if (!reading.conflict && reading.dealerCode && reading.partNo) return { reading, anchor }
       if (!fallback || reading.dealerCode || reading.partNo) fallback = { reading, anchor }
     }
@@ -758,7 +759,8 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         if (anchors.length) byBox = await readAnchors(worker, anchors, active)
         const box = byBox?.reading
         const boxComplete = Boolean(box && !box.conflict && box.dealerCode && box.partNo)
-        if (active() && !box?.conflict) {
+        // V22: only a unique anchor with two high-confidence exact first reads qualifies.
+    if (active() && !box?.conflict && !(anchors.length === 1 && boxComplete && box?.fast)) {
           if (anchors.length && frame) labels = findPhotoLabels(frame)
           // Box read complete: one quick cross-check with fixed boxes. Otherwise: full label-edge read.
           if (labels.length) byLabel = await readLabels(worker, boxComplete ? labels.slice(0, 1) : labels, active, !boxComplete)
@@ -774,7 +776,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         conflict: Boolean(a?.conflict || b?.conflict || disagree(a?.dealerCode, b?.dealerCode) || disagree(a?.partNo, b?.partNo)),
       } : null
       // Both methods read the same values in this frame: confirmed now, no need to wait for a second frame.
-      const confirmed = Boolean(reading && !reading.conflict && a && b && a.dealerCode && a.partNo && a.dealerCode === b.dealerCode && a.partNo === b.partNo)
+      const confirmed = Boolean(reading && !reading.conflict && a && a.dealerCode && a.partNo && ((anchors.length === 1 && a.fast && !b) || (b && a.dealerCode === b.dealerCode && a.partNo === b.partNo)))
       if (!reading || reading.conflict || !reading.dealerCode || !reading.partNo) { pendingKey = ''; continue }
       if (confirmed) pendingKey = ''
       const key = `${reading.dealerCode}|${reading.partNo}`

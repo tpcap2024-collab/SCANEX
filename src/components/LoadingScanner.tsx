@@ -569,7 +569,7 @@ const syncErrors: Record<string, string> = {
 }
 type Flash = '' | Sound
 // Same Dealer + Part No. read again within this time is the same label still in view.
-const sameLabelHoldMs = 400
+const sameLabelHoldMs = 100
 // Big start button shown before the camera opens.
 const startStyle = { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: 150, borderRadius: 16 } as const
 function CameraIcon() {
@@ -743,7 +743,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         }) : () => undefined
     try {
     while (active()) {
-      await sleep(80)
+      await sleep(50)
       const video = videoRef.current, guide = guideRef.current
       if (!active() || !video || !guide || video.readyState < 2) continue
       const capturedGeneration = exitGeneration
@@ -759,7 +759,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         continue
       }
       emptyFrames = 0
-      if (!armed && Date.now() - lastSeenAt < 200) continue
+      if (!armed && Date.now() - lastSeenAt < 50) continue
       setStatus('กำลังอ่าน…')
       // Main: Dealer box anchor. Check: fixed label boxes. If both read a field, values must match.
       let byBox: { reading: Reading; anchor: AnchorRead } | null = null

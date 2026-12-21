@@ -48,6 +48,7 @@ function addDays(day: string, days: number) {
   d.setUTCDate(d.getUTCDate() + days)
   return d.toISOString().slice(0, 10)
 }
+const backButtonStyle = { minHeight: 44, minWidth: 64, paddingInline: 14, borderRadius: 10, border: '1px solid #bae6fd', background: '#e0f2fe', color: '#0f172a', fontWeight: 800, flexShrink: 0 } as const
 export default function DeliveryScanner({ route, token, onBack, onSessionExpired }: { route: string; token: string; onBack: () => void; onSessionExpired: () => void }) {
   const today = bangkokDate()
   const minDate = addDays(today, -2)
@@ -407,7 +408,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
       <main className="scanex-loading scanex-load" lang="th">
         <div className="scanex-load__top">
           <header className="scanex-load__bar">
-            <button type="button" className="scanex-load__back" onClick={leaveDealer}>กลับ</button>
+            <button type="button" className="scanex-load__back" style={backButtonStyle} onClick={leaveDealer}>กลับ</button>
             <h1>ส่งร้าน {here.dealerCode}</h1>
             <span className="scanex-chip">{methodText[here.method]} · {thaiTime(here.at)}</span>
           </header>
@@ -456,7 +457,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             <DoneMark />
             <strong id="scanex-shop-done" style={doneText}>ส่งครบแล้ว</strong>
             <span style={{ fontSize: '1.2rem', fontWeight: 700 }}>{here.dealerCode}{d?.name ? ` · ${d.name}` : ''}</span>
-            <button type="button" className="scanex-load__confirm" style={{ width: '100%', marginTop: 12 }} onClick={leaveDealer}>{allDone ? 'กลับหน้ารวม' : 'ไปร้านถัดไป'}</button>
+            <button type="button" className="scanex-load__confirm" style={{ width: '100%', marginTop: 12, ...(allDone ? backButtonStyle : {}) }} onClick={leaveDealer}>{allDone ? 'กลับหน้ารวม' : 'ไปร้านถัดไป'}</button>
           </div>
         </div>}
       </main>
@@ -468,7 +469,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
       <main className="scanex-loading scanex-load" lang="th">
         <div className="scanex-load__top">
           <header className="scanex-load__bar">
-            <button type="button" className="scanex-load__back" onClick={onBack}>กลับ</button>
+            <button type="button" className="scanex-load__back" style={backButtonStyle} onClick={onBack}>กลับ</button>
             <h1>สแกนส่งอะไหล่</h1>
             <span className="scanex-chip">{route}{date !== today ? ` · ${thaiDate(date)}` : ''}</span>
           </header>
@@ -492,7 +493,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     <main className="scanex-loading scanex-load scanex-delivery-home" lang="th">
       <div className="scanex-load__top">
         <header className="scanex-load__bar">
-          <button type="button" className="scanex-load__back" onClick={onBack}>กลับ</button>
+          <button type="button" className="scanex-load__back" style={backButtonStyle} onClick={onBack}>กลับ</button>
           <h1>สแกนส่งอะไหล่</h1>
           <span className="scanex-chip scanex-dh__route">{route}</span>
         </header>

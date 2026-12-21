@@ -225,7 +225,7 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
   if (showSettings) return <PasswordSettings session={session} onBack={() => setShowSettings(false)} onExpired={onExpired} />
   if (showPointsHistory) return <PointsHistory points={points} error={pointsError} onBack={() => setShowPointsHistory(false)} />
   return (
-    <main className="scanex-home" lang="th">
+    <main className="scanex-home" data-scanex-update-safe="true" lang="th">
       <header className="scanex-user" style={{ flexWrap: 'wrap', gap: 12 }}>
         <div style={{ flex: '1 1 9rem', minWidth: 0, overflowWrap: 'anywhere' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>

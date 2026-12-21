@@ -171,7 +171,7 @@ createServer(async (req, res) => {
       const ipKey = `change-ip:${clientIp(req)}`, idKey = `change-id:${session.sub}`
       if (blocked(ipKey, 20) || blocked(idKey, 5)) return send(429, { error: 'locked' })
       if (typeof currentPassword !== 'string' || currentPassword.length < 4 || currentPassword.length > 64 ||
-          typeof newPassword !== 'string' || newPassword.length < 12 || newPassword.length > 64 ||
+          typeof newPassword !== 'string' || newPassword.length < 6 || newPassword.length > 64 ||
           !newPassword.trim() || currentPassword === newPassword) return send(400, { error: 'invalid_password' })
       // Identity is taken only from the verified session, never from the request body.
       let data

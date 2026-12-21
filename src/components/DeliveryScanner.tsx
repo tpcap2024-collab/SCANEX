@@ -41,7 +41,7 @@ type Mode = 'home' | 'qr' | 'scan'
 type Here = { dealerCode: string; checkinId: string; method: CheckinMethod; at: string }
 type Flash = '' | Sound
 // Same label still in view within this time is not counted again (same as the loading page).
-const sameLabelHoldMs = 800
+const sameLabelHoldMs = 400
 const methodText: Record<CheckinMethod, string> = { QR: 'QR', GPS: 'GPS', GPS_OUT: 'GPS นอกรัศมี' }
 function keyOf(dealerCode: string, partNo: string) { return `${dealerCode}|${partNo}` }
 function oneDifferent(a: string, b: string) {
@@ -296,11 +296,11 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
       return
     }
     while (active()) {
-      await sleep(120)
+      await sleep(80)
       const video = videoRef.current, guide = guideRef.current
       if (!active() || !video || !guide || video.readyState < 2) continue
       const frame = await readFrame(worker, video, guide, active, () => {
-        const go = armed || Date.now() - lastSeenAt >= 500
+        const go = armed || Date.now() - lastSeenAt >= 200
         if (go) setStatus('กำลังอ่าน…')
         return go
       })

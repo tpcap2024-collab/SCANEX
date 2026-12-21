@@ -128,3 +128,77 @@ body:has(.scanex-home[data-scanex-theme="light"]) { background: #eef3f8; }
 .scanex-home[data-scanex-theme="light"] .scanex-theme-picker__options label:has(input:checked) { background: #dcecff; border-color: #245c99; }
 .scanex-home[data-scanex-theme="light"] .scanex-theme-picker__options input { accent-color: #245c99; }
 .scanex-home[data-scanex-theme="light"] :is(button, input):focus-visible { outline-color: #245c99; }
+
+/* Light theme for login and work screens. Do not change camera geometry or layout. */
+.scanex-home[data-scanex-theme="light"] .scanex-login { background: #fff; border-color: #a6b8cc; }
+.scanex-home[data-scanex-theme="light"] .scanex-login input { background: #f7faff; color: #14263d; border-color: #73869e; }
+.scanex-home[data-scanex-theme="light"] .scanex-home__brand p { color: #40546d; }
+.scanex-home[data-scanex-theme="light"] .scanex-login__notice { background: #fff3d4; color: #754509; }
+.scanex-work-theme { display: contents; }
+body:has(.scanex-work-theme[data-scanex-theme="light"]) { background: #eef3f8; }
+.scanex-work-theme[data-scanex-theme="light"] {
+  color-scheme: light;
+  --work-page: #eef3f8;
+  --work-card: #fff;
+  --work-text: #14263d;
+  --work-muted: #40546d;
+  --work-line: #a6b8cc;
+  --work-link: #174e85;
+  --work-ok: #166534;
+  --work-warn: #854d0e;
+  --work-error: #a3202b;
+}
+.scanex-work-theme[data-scanex-theme="light"] .scanex-loading {
+  background: var(--work-page);
+  color: var(--work-text);
+  --dh-bg: var(--work-page);
+  --dh-card: var(--work-card);
+  --dh-ink: var(--work-text);
+  --dh-muted: var(--work-muted);
+  --dh-line: var(--work-line);
+  --pl-bg: var(--work-page);
+  --pl-card: var(--work-card);
+  --pl-ink: var(--work-text);
+  --pl-muted: var(--work-muted);
+  --pl-line: var(--work-line);
+  --pl-accent: var(--work-link);
+}
+.scanex-work-theme[data-scanex-theme="light"] :is(.scanex-load__top, .scanex-load__foot, .scanex-load__body) {
+  background: var(--work-page);
+  color: var(--work-text);
+  border-color: var(--work-line);
+}
+.scanex-work-theme[data-scanex-theme="light"] :is(.scanex-group, .scanex-group > summary, .scanex-pl__dealer, .scanex-dh__dealer, .scanex-load__sum > div, .scanex-deliver__parts > li) {
+  background: var(--work-card);
+  color: var(--work-text);
+  border-color: var(--work-line);
+}
+.scanex-work-theme[data-scanex-theme="light"] :is(.scanex-group li, .scanex-pl__parts > li, .scanex-dh__parts > li) { border-color: #cbd6e3; }
+.scanex-work-theme[data-scanex-theme="light"] :is(.scanex-pl__code, .scanex-dh__code, .scanex-dg__code, .scanex-chip) {
+  background: #dcecff;
+  color: #163c65;
+  border-color: #7894b2;
+}
+.scanex-work-theme[data-scanex-theme="light"] :is(.scanex-dg__name, .scanex-dg__qty, .scanex-dg__count, .scanex-pl__qty, .scanex-dh__result, .scanex-pl__totals) { color: var(--work-text); }
+.scanex-work-theme[data-scanex-theme="light"] :is(.scanex-dg__part, .scanex-group__time, .scanex-pl__part, .scanex-dh__part, .scanex-load__empty, .scanex-deliver__name, .scanex-loading__status, .scanex-load__status, .scanex-load__foot small, .scanex-load__sum span) { color: var(--work-muted); }
+.scanex-work-theme[data-scanex-theme="light"] :is(.scanex-load__link, .scanex-dh__gps) { color: var(--work-link); border-color: #507eb3; }
+.scanex-work-theme[data-scanex-theme="light"] :is(.scanex-load__ghost, .scanex-list__filter input) { background: #f7faff; color: var(--work-text); border-color: #73869e; }
+.scanex-work-theme[data-scanex-theme="light"] :is(.scanex-load__note, .scanex-deliver__warn, .scanex-dh__pending, .scanex-load__sum .is-wait) { color: var(--work-warn); }
+.scanex-work-theme[data-scanex-theme="light"] :is(.scanex-load__msg, .scanex-deliver__notice) { background: #fff1f2; color: var(--work-error); }
+.scanex-work-theme[data-scanex-theme="light"] .scanex-load__repeat { background: #fff3d4; color: #754509; border-color: #c69948; }
+.scanex-work-theme[data-scanex-theme="light"] .scanex-tag.is-ok { color: var(--work-ok); background: #dcfce7; }
+.scanex-work-theme[data-scanex-theme="light"] .scanex-tag.is-wait { color: var(--work-warn); background: #fef3c7; }
+.scanex-work-theme[data-scanex-theme="light"] .scanex-tag.is-bad { color: var(--work-error); background: #ffe4e6; }
+.scanex-work-theme[data-scanex-theme="light"] .scanex-dh__status.is-done { color: var(--work-ok); }
+.scanex-work-theme[data-scanex-theme="light"] .scanex-dh__status.is-pending { color: var(--work-warn); }
+.scanex-work-theme[data-scanex-theme="light"] .scanex-dh__status.is-partial { color: var(--work-link); }
+.scanex-work-theme[data-scanex-theme="light"] :is(.scanex-dh__track, .scanex-deliver__bar) { background: #cbd6e3; }
+.scanex-work-theme[data-scanex-theme="light"] :is(.scanex-dh__track, .scanex-deliver__bar) > span { background: #18788e; }
+/* Existing dialogs set their background inline. Override only those dialog colors. */
+.scanex-work-theme[data-scanex-theme="light"] .scanex-modal[role="dialog"] { background: var(--work-page) !important; color: var(--work-text); }
+.scanex-work-theme[data-scanex-theme="light"] .scanex-modal [style*="color: rgb(117, 230, 255)"] { color: var(--work-link) !important; }
+.scanex-work-theme[data-scanex-theme="light"] .scanex-loading :is(strong, span)[style*="color: rgb(74, 222, 128)"] { color: var(--work-ok) !important; }
+.scanex-work-theme[data-scanex-theme="light"] .scanex-loading span[style*="color: rgb(183, 201, 223)"] { color: var(--work-muted) !important; }
+.scanex-work-theme[data-scanex-theme="light"] .scanex-loading span[style*="color: rgb(251, 191, 36)"],
+.scanex-work-theme[data-scanex-theme="light"] .scanex-loading small[style*="color: rgb(243, 196, 107)"] { color: var(--work-warn) !important; }
+.scanex-work-theme[data-scanex-theme="light"] :is(button, input, summary):focus-visible { outline: 3px solid #245c99; outline-offset: 2px; }

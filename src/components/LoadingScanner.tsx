@@ -561,7 +561,7 @@ const syncErrors: Record<string, string> = {
 }
 type Flash = '' | Sound
 // Same Dealer + Part No. read again within this time is the same label still in view.
-const sameLabelHoldMs = 4000
+const sameLabelHoldMs = 1500
 // Big start button shown before the camera opens.
 const startStyle = { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: 150, borderRadius: 16 } as const
 function CameraIcon() {

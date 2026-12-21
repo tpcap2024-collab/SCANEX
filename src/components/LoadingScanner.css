@@ -83,3 +83,14 @@
 @media (max-height: 620px) { .scanex-load__top { position: static; } }
 
 .scanex-loading .scanex-load__delete { width:44px; min-height:44px; flex:0 0 44px; padding:0; border:1px solid #b91c1c; background:#b91c1c; color:#fff; font-size:24px; line-height:1; }
+
+.scanex-loading-work .scanex-load__sum {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));}
+.scanex-loading-work .scanex-group.scanex-dg > summary {display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;}
+.scanex-loading-work .scanex-dg > summary > .scanex-dg__head {display:flex;justify-self:start;margin:0;}
+.scanex-loading-work .scanex-dg__head .scanex-dg__code {margin:0;font-size:16px;font-weight:800;}
+.scanex-loading.scanex-loading-work .scanex-load__delete {font-size:22px;}
+.scanex-loading.scanex-loading-work .scanex-load__clear {width:auto;min-height:44px;background:#b91c1c;color:white;border-color:#b91c1c;}
+.scanex-work-theme[data-scanex-theme="dark"] .scanex-loading-work .scanex-group.scanex-dg, .scanex-work-theme[data-scanex-theme="dark"] .scanex-loading-work .scanex-group.scanex-dg > summary {background:#10233d;color:#eaf2ff;border-color:#365679;}
+.scanex-work-theme[data-scanex-theme="dark"] .scanex-loading-work .scanex-group li {background:transparent;color:#eaf2ff;}
+.scanex-work-theme[data-scanex-theme="dark"] .scanex-loading-work .scanex-dg__part {color:#eaf2ff;}
+.scanex-work-theme[data-scanex-theme="light"] .scanex-loading-work .scanex-load__sum .is-wait b {color:#854d0e;}

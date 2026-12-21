@@ -14,8 +14,8 @@ function loadRows(): TestRow[] {
   } catch { return [] }
 }
 // Lower resolution = faster OCR. Text inside the guide still needs ~20px height.
-const cameraWidth = 1280
-const cameraHeight = 720
+const cameraWidth = 1980
+const cameraHeight = 1080
 const guideMaxWidth = 960
 function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
   const v = video.getBoundingClientRect()

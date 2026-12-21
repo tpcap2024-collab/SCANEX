@@ -106,6 +106,7 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
 }) {
   const [day, setDay] = useState(bangkokDate())
   const [showPointsHistory, setShowPointsHistory] = useState(false)
+  const [showSettings, setShowSettings] = useState(false)
   const pk = homeKey(session.employeeId, 'points')
   const dk = homeKey(session.employeeId, 'done', route, day)
   type Done = { load: boolean; deliver: boolean }
@@ -164,15 +165,40 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
   function guard(allowed: boolean, action: () => void) {
     if (allowed && day === bangkokDate() && session.exp * 1000 > Date.now()) action()
   }
+  if (showSettings) return <main className="scanex-home" lang="th">
+    <header className="scanex-user" style={{ justifyContent: 'flex-start', gap: 12 }}>
+      <button type="button" className="scanex-ghost" style={{ minHeight: 44 }} autoFocus onClick={() => setShowSettings(false)}>กลับ</button>
+      <h1 style={{ margin: 0, fontSize: '1.2rem' }}>ตั้งค่า</h1>
+    </header>
+    <section className="scanex-points" aria-labelledby="scanex-password-title">
+      <h2 id="scanex-password-title">เปลี่ยนรหัสผ่าน</h2>
+      <p>ยังไม่เปิดให้เปลี่ยนรหัสผ่านในแอป</p>
+    </section>
+  </main>
   if (showPointsHistory) return <PointsHistory points={points} error={pointsError} onBack={() => setShowPointsHistory(false)} />
   return (
     <main className="scanex-home" lang="th">
-      <header className="scanex-user">
-        <div>
+      <header className="scanex-user" style={{ flexWrap: 'wrap', gap: 12 }}>
+        <div style={{ flex: '1 1 9rem', minWidth: 0, overflowWrap: 'anywhere' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+            <img src={`${import.meta.env.BASE_URL}pwa-192x192.png`} alt="" width={28} height={28} style={{ borderRadius: 6 }} />
+            <h1 style={{ margin: 0, fontSize: '1.15rem', letterSpacing: '.06em' }}>SCANEX</h1>
+          </div>
           <strong>{session.name || session.employeeId}</strong>
           <small>รหัสพนักงาน {session.employeeId}</small>
         </div>
-        <button type="button" className="scanex-ghost" onClick={onLogout}>ออกจากระบบ</button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 auto', marginInlineStart: 'auto' }}>
+          <button type="button" className="scanex-ghost" aria-label="ตั้งค่า" title="ตั้งค่า"
+            style={{ display: 'inline-grid', placeItems: 'center', width: 44, height: 44, padding: 0 }}
+            onClick={() => { if (session.exp * 1000 > Date.now()) setShowSettings(true); else onExpired() }}>
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M10 3h4l.6 2.4 1.8 1 2.4-.7 2 3.5-1.8 1.7v2.2l1.8 1.7-2 3.5-2.4-.7-1.8 1L14 21h-4l-.6-2.4-1.8-1-2.4.7-2-3.5L5 13.1v-2.2L3.2 9.2l2-3.5 2.4.7 1.8-1z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
+          <button type="button" className="scanex-ghost" onClick={onLogout}
+            style={{ minHeight: 44, paddingInline: 10, whiteSpace: 'nowrap', color: '#fff', background: '#b4232c', borderColor: '#f87171' }}>ออกจากระบบ</button>
+        </div>
       </header>
       <section className="scanex-points" aria-labelledby="scanex-points-title" aria-live="polite">
         <h2 id="scanex-points-title">แต้มสะสมของฉัน</h2>

@@ -135,14 +135,13 @@
 }
 .scanex-delivery-home .scanex-dh__dealer > summary::-webkit-details-marker { display: none; }
 .scanex-delivery-home .scanex-dh__dealer > summary::marker { content: ''; }
-.scanex-delivery-home .scanex-dh__identity,
 .scanex-delivery-home .scanex-dh__result { display: grid; gap: 5px; }
-.scanex-delivery-home .scanex-dh__identity { justify-items: start; text-align: start; min-width: 0; }
+.scanex-delivery-home .scanex-dh__identity { display: flex; align-items: center; gap: 8px; text-align: start; min-width: 0; }
 .scanex-delivery-home .scanex-dh__result { justify-items: end; text-align: end; font-variant-numeric: tabular-nums; }
 .scanex-delivery-home .scanex-dh__code,
 .scanex-delivery-home .scanex-dh__status { padding: 2px 7px; font-size: .75rem; font-weight: 800; }
-.scanex-delivery-home .scanex-dh__code { border-radius: 6px; background: #354963; color: var(--dh-ink); overflow-wrap: anywhere; max-width: 100%; box-sizing: border-box; }
-.scanex-delivery-home .scanex-dh__name { font-weight: 800; overflow-wrap: anywhere; }
+.scanex-delivery-home .scanex-dh__code { flex: none; white-space: nowrap; border-radius: 6px; background: #354963; color: var(--dh-ink); overflow-wrap: anywhere; max-width: 100%; box-sizing: border-box; }
+.scanex-delivery-home .scanex-dh__name { min-width: 0; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .scanex-delivery-home .scanex-dh__status { border: 1px solid currentColor; border-radius: 999px; white-space: nowrap; }
 .scanex-delivery-home .scanex-dh__status.is-pending { color: #ffd17a; }
 .scanex-delivery-home .scanex-dh__status.is-partial { color: var(--dh-accent); }

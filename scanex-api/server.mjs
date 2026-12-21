@@ -118,7 +118,7 @@ function deliveryReply(data) {
     dealers, completed: data?.completed === true, awarded: data?.awarded === true,
   }
 }
-const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync'])
+const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync', '/api/delivery-finish'])
 let active = 0
 createServer(async (req, res) => {
   const send = (status, data) => {
@@ -243,6 +243,12 @@ createServer(async (req, res) => {
       return send(200, { ok: true, ...tripReply(data) })
     }
     // /api/delivery: loaded vs delivered counts, dealers (DEALER_MASTER) of this trip.
+    if (req.url === '/api/delivery-finish') {
+      const p=tripParams(body); if(!p || !deliveryDateOk(p.date)) return send(400,{error:'invalid_trip'})
+      const data=await callGas({action:'delivery_finish',employeeId:session.sub,...p})
+      if(data?.ok!==true) return send(data?.error==='user_inactive'?401:data?.error==='trip_changed'?409:503,{error:data?.error??'unknown'})
+      return send(200,{ok:true,...deliveryReply(data)})
+    }
     if (req.url === '/api/delivery') {
       const p = tripParams(body)
       if (!p || !deliveryDateOk(p.date)) return send(400, { error: 'invalid_trip' })

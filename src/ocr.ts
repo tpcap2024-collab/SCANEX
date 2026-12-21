@@ -27,6 +27,51 @@ function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
   ctx.drawImage(video, x, y, w, h, 0, 0, canvas.width, canvas.height)
   return canvas
 }
+// V22.4: independent lightweight exit monitor; never runs OCR.
+export function startLabelExitMonitor(
+  video: HTMLVideoElement, guide: HTMLElement, active: () => boolean,
+  locked: () => boolean, onExit: () => void,
+) {
+  const canvas = document.createElement('canvas')
+  canvas.width = 160; canvas.height = 80
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  let count = 0, lastTime = -1, previous: Uint8Array | null = null
+  const reset = () => { count = 0; previous = null }
+  const timer = window.setInterval(() => {
+    if (!active()) { window.clearInterval(timer); return }
+    if (!locked() || !ctx || video.readyState < 2 || video.paused) { reset(); return }
+    if (video.currentTime === lastTime) return
+    lastTime = video.currentTime
+    try {
+      const v = video.getBoundingClientRect(), g = guide.getBoundingClientRect()
+      const scale = Math.max(v.width / video.videoWidth, v.height / video.videoHeight)
+      const x = (g.left - v.left + (video.videoWidth * scale - v.width) / 2) / scale
+      const y = (g.top - v.top + (video.videoHeight * scale - v.height) / 2) / scale
+      const w = Math.min(g.width / scale, video.videoWidth - x), h = Math.min(g.height / scale, video.videoHeight - y)
+      if (![x,y,w,h].every(Number.isFinite) || x < 0 || y < 0 || w < 60 || h < 30) { reset(); return }
+      ctx.drawImage(video, x, y, w, h, 0, 0, 160, 80)
+      const data = ctx.getImageData(0, 0, 160, 80).data
+      const gray = new Uint8Array(160 * 80)
+      let paper = 0, colored = 0, edges = 0, delta = 0
+      for (let i = 0; i < gray.length; i++) {
+        const j = i * 4, r = data[j], g = data[j+1], b = data[j+2]
+        gray[i] = (77*r + 150*g + 29*b) >> 8
+        if (Math.min(r,g,b) >= 105 && Math.max(r,g,b)-Math.min(r,g,b) <= 45) paper++
+        if (Math.max(r,g,b)-Math.min(r,g,b) >= 45 && gray[i] >= 45) colored++
+        if (i % 160 && Math.abs(gray[i]-gray[i-1]) >= 18) edges++
+        if (previous) delta += Math.abs(gray[i]-previous[i])
+      }
+      // Only a stable, visibly non-paper scene can fast-rearm. Blur, darkness,
+      // neutral backgrounds and ambiguous views use the ordinary detector instead.
+      if (paper > gray.length * .035 || colored < gray.length * .55 || edges < gray.length * .012) { reset(); return }
+      count = previous && delta / gray.length < 12 ? count + 1 : 1
+      previous = gray
+      if (count >= 3) { reset(); onExit() }
+    } catch { reset() }
+  }, 50)
+  return () => window.clearInterval(timer)
+}
+
 type Point = readonly [number, number]
 type Quad = readonly [Point, Point, Point, Point] // TL, TR, BR, BL
 // Printed label is about 2.95 : 1. Used to restore proportions after perspective correction.
@@ -605,7 +650,7 @@ export async function readFrame(worker: Worker, video: HTMLVideoElement, guide: 
   let labels: HTMLCanvasElement[] = []
   let anchors: AnchorRead[] = []
   let frame: HTMLCanvasElement | null = null
-  try { frame = cropLabel(video, guide); anchors = findAnchorRegions(frame); if (!anchors.length) labels = findPhotoLabels(frame) } catch { labels = []; anchors = [] }
+  try { frame = cropLabel(video, guide); anchors = findAnchorRegions(frame); if (!anchors.length) labels = findPhotoLabels(frame) } catch { return { kind: 'skip' } }
   if (!labels.length && !anchors.length) return { kind: 'empty' }
   if (!shouldRead()) return { kind: 'skip' }
   let byBox: { reading: Reading; anchor: AnchorRead } | null = null

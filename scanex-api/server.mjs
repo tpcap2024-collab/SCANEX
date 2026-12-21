@@ -117,7 +117,7 @@ function deliveryReply(data) {
     dealers, completed: data?.completed === true, awarded: data?.awarded === true,
   }
 }
-const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync'])
+const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync'])
 let active = 0
 createServer(async (req, res) => {
   const send = (status, data) => {
@@ -166,6 +166,13 @@ createServer(async (req, res) => {
     }
     const session = readToken(req.headers.authorization)
     if (!session) return send(401, { error: 'unauthorized_session' })
+    if (req.url === '/api/loading-delete') {
+        const p = tripParams(body), scanId = body?.scanId
+        if (!p || !deliveryDateOk(p.date) || typeof scanId !== 'string' || !uuidPattern.test(scanId)) return send(400,{error:'invalid_rows'})
+        const data = await callGas({action:'loading_delete', employeeId:session.sub, ...p, scanId})
+        if (data?.ok === true) return send(200,{ok:true})
+        return send(data?.error === 'user_inactive' ? 401 : data?.error === 'not_allowed' ? 403 : data?.error === 'trip_locked' ? 409 : 503,{error:data?.error ?? 'unknown'})
+      }
     if (req.url === '/api/change-password') {
       const currentPassword = body?.currentPassword, newPassword = body?.newPassword
       const ipKey = `change-ip:${clientIp(req)}`, idKey = `change-id:${session.sub}`

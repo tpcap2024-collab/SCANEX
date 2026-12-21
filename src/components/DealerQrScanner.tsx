@@ -6,6 +6,7 @@ import './LoadingScanner.css'
 // "SCANEX-DEALER:<code>" of a dealer that has parts in this trip.
 type QrDetector = { detect(source: CanvasImageSource): Promise<{ rawValue: string }[]> }
 type QrDetectorClass = { new (options: { formats: string[] }): QrDetector; getSupportedFormats?: () => Promise<string[]> }
+const backButtonStyle = { minHeight: 44, minWidth: 64, paddingInline: 14, borderRadius: 10, border: '1px solid #bae6fd', background: '#e0f2fe', color: '#0f172a', fontWeight: 800, flexShrink: 0 } as const
 export default function DealerQrScanner({ allowed, onFound, onCancel }: { allowed: string[]; onFound: (dealerCode: string) => void; onCancel: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const onFoundRef = useRef(onFound)
@@ -100,14 +101,16 @@ export default function DealerQrScanner({ allowed, onFound, onCancel }: { allowe
   const overlay = flash === 'ok' ? 'rgba(22,163,74,.55)' : flash === 'err' ? 'rgba(220,38,38,.55)' : 'transparent'
   return (
     <main className="scanex-loading" lang="th">
-      <h1>สแกน QR ร้าน</h1>
+      <header style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', width: '100%' }}>
+        <button type="button" style={backButtonStyle} onClick={onCancel}>ยกเลิก</button>
+        <h1 style={{ margin: 0, minWidth: 0 }}>สแกน QR ร้าน</h1>
+      </header>
       <div className="scanex-loading__stage">
         <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
         <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, color: '#fff', background: overlay, pointerEvents: 'none' }}>
           {flash === 'err' ? '✕' : flash === 'ok' ? '✓' : ''}</div>
       </div>
       <p className="scanex-loading__status" role="status" aria-live="polite">{status}</p>
-      <button type="button" onClick={onCancel}>ยกเลิก</button>
     </main>
   )
 }

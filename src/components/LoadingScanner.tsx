@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
+import { startLabelExitMonitor } from '../ocr'
 import './LoadingScanner.css'
 import './DealerGroup.css'
 import { apiBase, queueKey } from '../session'
@@ -734,14 +735,22 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       if (active()) { setStatus('โหลดตัวอ่านไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วเปิดกล้องใหม่'); stopCamera() }
       return
     }
+    let exitGeneration = 0
+    const monitorVideo = videoRef.current, monitorGuide = guideRef.current
+    const stopExitMonitor = monitorVideo && monitorGuide
+      ? startLabelExitMonitor(monitorVideo, monitorGuide, active, () => !armed, () => {
+          armed = true; emptyFrames = 0; pendingKey = ''; exitGeneration++
+        }) : () => undefined
+    try {
     while (active()) {
       await sleep(80)
       const video = videoRef.current, guide = guideRef.current
       if (!active() || !video || !guide || video.readyState < 2) continue
+      const capturedGeneration = exitGeneration
       let labels: HTMLCanvasElement[] = []
       let anchors: AnchorRead[] = []
       let frame: HTMLCanvasElement | null = null
-      try { frame = cropLabel(video, guide); anchors = findAnchorRegions(frame); if (!anchors.length) labels = findPhotoLabels(frame) } catch { labels = []; anchors = [] }
+      try { frame = cropLabel(video, guide); anchors = findAnchorRegions(frame); if (!anchors.length) labels = findPhotoLabels(frame) } catch { pendingKey = ''; emptyFrames = 0; continue }
       if (!labels.length && !anchors.length) {
         pendingKey = ''
         // Require three consecutive empty frames before rearming.
@@ -767,6 +776,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         }
       } catch { byBox = null; byLabel = null }
       if (!active()) return
+      if (capturedGeneration !== exitGeneration) continue
       const a = byBox?.reading, b = byLabel?.reading
       const disagree = (x?: string, y?: string) => Boolean(x && y && x !== y)
       const reading: Reading | null = a || b ? {
@@ -789,7 +799,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         pendingKey = ''
       }
       // Same label still in view: never count or ask again.
-      if (key === lastKey && (!armed || Date.now() - lastSeenAt < sameLabelHoldMs)) { lastSeenAt = Date.now(); continue }
+      if (key === lastKey && (!armed || Date.now() - lastSeenAt < sameLabelHoldMs)) { if (!armed) lastSeenAt = Date.now(); continue }
       const scanRoute = routeRef.current
       const already = rowsRef.current.filter(row => row.route === scanRoute && bangkokDate(row.scannedAt) === tripDate &&
         row.dealerCode === reading.dealerCode && row.partNo === reading.partNo).length
@@ -813,6 +823,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       setStatus(`บันทึกแล้ว ${row.dealerCode} | ${row.partNo}`)
       signal('ok')
     }
+    } finally { stopExitMonitor() }
   }
   async function startCamera() {
     if (streamRef.current || !route || locked || busy) return

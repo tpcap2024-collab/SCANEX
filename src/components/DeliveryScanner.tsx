@@ -213,7 +213,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     void syncNow()
     if (!inside) {
       playSound('err')
-      setNotice(`ไม่อยู่ในรัศมีร้าน · ใกล้สุด ${near.d.dealerCode} ห่าง ${Math.round(near.m)} ม. (รัศมี ${near.d.radius} ม., GPS ±${accuracy} ม.) ให้ใช้ QR ร้าน`)
+      setNotice('ไม่อยู่ในพิกัดที่กำหนด')
       return
     }
     playSound('ok')

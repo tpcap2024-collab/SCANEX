@@ -4,6 +4,7 @@ import { fetchDelivery } from '../delivery'
 import { bangkokDate, countParts, fetchTrip, groupByDealer, thaiDate, tripErrors, type TripInfo } from '../trip'
 import './LoadingScanner.css'
 import './DealerGroup.css'
+import './PartsList.css'
 // Unsent rows on this phone for the Route + date (not in the sheet yet).
 function localPending(route: string, date: string) {
   try {
@@ -45,18 +46,18 @@ export default function PartsList({ route, token, onBack, onSessionExpired }: { 
   const groups = groupByDealer(items)
   const pending = localPending(route, date)
   return (
-    <main className="scanex-loading scanex-load" lang="th">
+    <main className="scanex-loading scanex-load scanex-parts-list" lang="th">
       <div className="scanex-load__top">
         <header className="scanex-load__bar">
           <button type="button" className="scanex-load__back" onClick={onBack}>กลับ</button>
           <h1>รายการอะไหล่</h1>
-          <span className="scanex-chip">{route}</span>
+          <span className="scanex-chip scanex-pl__route">{route}</span>
         </header>
-        <div className="scanex-load__row" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+        <div className="scanex-load__row scanex-pl__date">
           <span>{thaiDate(date)}{loading ? ' · กำลังโหลด…' : !trip ? '' : trip.status === 'CONFIRMED'
             ? <span className="scanex-tag is-ok"> · ✓ ยืนยันแล้ว</span>
             : <span className="scanex-tag is-wait"> · ยังไม่ยืนยัน</span>}</span>
-          <button type="button" className="scanex-load__link" style={{ flex: 'none' }} onClick={() => setShowDate(v => !v)}>{showDate ? 'ซ่อน' : 'เปลี่ยนวัน'}</button>
+          <button type="button" className="scanex-load__link" aria-expanded={showDate} onClick={() => setShowDate(v => !v)}>{showDate ? 'ซ่อน' : 'เปลี่ยนวัน'}</button>
         </div>
         {showDate && <div className="scanex-load__row scanex-list__filter">
           <label htmlFor="scanex-list-date">วันที่</label>
@@ -66,21 +67,22 @@ export default function PartsList({ route, token, onBack, onSessionExpired }: { 
       </div>
       <section className="scanex-load__body" aria-live="polite" aria-busy={loading}>
         {error && <p className="scanex-load__msg" role="alert">{error}</p>}
-        {!loading && trip && <p style={{ margin: '4px 0 10px', fontWeight: 700 }}>{items.length} ชิ้น · {groups.length} ร้าน</p>}
+        {!loading && trip && <p className="scanex-pl__totals">{items.length} ชิ้น · {groups.length} ร้าน</p>}
         {pending > 0 && <p className="scanex-load__note">ยังไม่ได้ส่งจากเครื่องนี้ {pending} รายการ</p>}
         {!loading && trip && !items.length && <p className="scanex-load__empty">ไม่มีรายการ</p>}
-        {groups.map(group => <details key={group.dealerCode} className="scanex-group scanex-dg">
+        {groups.map(group => <details key={group.dealerCode} className="scanex-pl__dealer">
           <summary>
-            <span className="scanex-dg__head">
-              <span className="scanex-dg__code">{group.dealerCode}</span>
-              {names[group.dealerCode] && <span className="scanex-dg__name">{names[group.dealerCode]}</span>}
+            <span className="scanex-pl__identity">
+              <span className="scanex-pl__code">{group.dealerCode}</span>
+              {names[group.dealerCode] && <span className="scanex-pl__name">{names[group.dealerCode]}</span>}
             </span>
-            <span className="scanex-dg__qty">{group.items.length} ชิ้น</span>
+            <span className="scanex-pl__qty">{group.items.length} ชิ้น</span>
+            <svg className="scanex-pl__chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
           </summary>
-          <ul>
+          <ul className="scanex-pl__parts">
             {countParts(group.items).map(part => <li key={part.partNo}>
-              <span className="scanex-group__part scanex-dg__part">{part.partNo}</span>
-              <span className="scanex-group__count scanex-dg__count">×{part.count}</span>
+              <span className="scanex-pl__part">{part.partNo}</span>
+              <span className="scanex-pl__part-count">×{part.count}</span>
             </li>)}
           </ul>
         </details>)}

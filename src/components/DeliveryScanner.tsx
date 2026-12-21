@@ -3,6 +3,7 @@ import type { Worker } from 'tesseract.js'
 import './LoadingScanner.css'
 import './DeliveryScanner.css'
 import './DealerGroup.css'
+import './DeliveryHome.css'
 import DealerQrScanner from './DealerQrScanner'
 import { cameraError, cameraHeight, cameraWidth, createOcrWorker, readFrame, releaseWorker, type Reading } from '../ocr'
 import { playSound, unlockSounds, type Sound } from '../sound'
@@ -17,6 +18,12 @@ function QrIcon() {
   return <svg viewBox="0 0 64 64" width="52" height="52" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <rect x="8" y="8" width="18" height="18" rx="2" /><rect x="38" y="8" width="18" height="18" rx="2" /><rect x="8" y="38" width="18" height="18" rx="2" />
     <path d="M14 14h6v6h-6zM44 14h6v6h-6zM14 44h6v6h-6zM38 38h6v6M50 38v6M38 50h6M50 50h6v6" />
+  </svg>
+}
+function LocationIcon() {
+  return <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z" />
+    <circle cx="12" cy="10" r="2.5" />
   </svg>
 }
 function CameraIcon() {
@@ -482,16 +489,16 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   })
   const notReady = !loading && info && info.status !== 'CONFIRMED'
   return (
-    <main className="scanex-loading scanex-load" lang="th">
+    <main className="scanex-loading scanex-load scanex-delivery-home" lang="th">
       <div className="scanex-load__top">
         <header className="scanex-load__bar">
           <button type="button" className="scanex-load__back" onClick={onBack}>กลับ</button>
           <h1>สแกนส่งอะไหล่</h1>
-          <span className="scanex-chip">{route}</span>
+          <span className="scanex-chip scanex-dh__route">{route}</span>
         </header>
-        <div className="scanex-load__row" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+        <div className="scanex-load__row scanex-dh__date">
           <span>{thaiDate(date)}{loading ? ' · กำลังโหลด…' : ''}</span>
-          <button type="button" className="scanex-load__link" style={{ flex: 'none' }} onClick={() => setShowDate(v => !v)}>{showDate ? 'ซ่อน' : 'เปลี่ยนวัน'}</button>
+          <button type="button" className="scanex-load__link" aria-expanded={showDate} onClick={() => setShowDate(v => !v)}>{showDate ? 'ซ่อน' : 'เปลี่ยนวัน'}</button>
         </div>
         {showDate && <div className="scanex-load__row scanex-list__filter">
           <label htmlFor="scanex-deliver-date">เที่ยววันที่</label>
@@ -504,38 +511,49 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
         {notReady && <p className="scanex-load__note">ยังไม่ได้ยืนยันขึ้นอะไหล่ครบ</p>}
         {info && info.status === 'CONFIRMED' && !totalLoaded && <p className="scanex-load__empty">ไม่มีรายการของ Route {route}</p>}
         {totalLoaded > 0 && <>
-          <p style={{ margin: '4px 0', fontWeight: 700 }}>
-            ส่งแล้ว {totalDone}/{totalLoaded} ชิ้น · {dealersDone}/{dealers.length} ร้าน
-            {waiting > 0 && <span style={{ color: '#f3c46b', fontWeight: 600 }}> · รอส่งข้อมูล {waiting}</span>}
-          </p>
-          <div className="scanex-deliver__bar" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label="ความคืบหน้าทั้ง Route"><span style={{ width: `${percent}%` }} /></div>
+          <div className="scanex-dh__progress">
+            <div className="scanex-dh__totals">
+              <span>ส่งแล้ว {totalDone}/{totalLoaded} ชิ้น</span>
+              <span>{dealersDone}/{dealers.length} ร้าน</span>
+            </div>
+            <div className="scanex-dh__track" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label="ความคืบหน้าทั้งเที่ยว"><span style={{ width: `${percent}%` }} /></div>
+            {waiting > 0 && <small className="scanex-dh__pending">รอส่งข้อมูล {waiting} รายการ</small>}
+          </div>
         </>}
-        {canDeliver && <div className="scanex-deliver__checkin">
-          <button type="button" onClick={() => { unlockSounds(); setNotice(''); setMode('qr') }} style={qrStyle}>
+        {canDeliver && <div className="scanex-dh__actions">
+          <button type="button" className="scanex-dh__qr" onClick={() => { unlockSounds(); setNotice(''); setMode('qr') }}>
             <QrIcon />
-            <span style={{ fontSize: '1.2rem' }}>สแกน QR ร้าน</span>
-            <small style={{ margin: 0, color: '#0b3a52', fontWeight: 600 }}>ถึงร้านแล้วสแกนก่อนส่ง</small>
+            <span className="scanex-dh__qr-copy"><strong>สแกน QR ร้าน</strong><small>ถึงร้านแล้วสแกนก่อนส่ง</small></span>
           </button>
-          <button type="button" className="scanex-load__link" disabled={gpsBusy} onClick={() => void checkinByGps()}>{gpsBusy ? 'กำลังหาตำแหน่ง…' : 'ไม่มี QR / QR เสีย · ใช้ GPS'}</button>
+          <button type="button" className="scanex-dh__gps" disabled={gpsBusy} onClick={() => void checkinByGps()}>
+            <LocationIcon /><span>{gpsBusy ? 'กำลังหาตำแหน่ง…' : 'ไม่มี QR / QR เสีย · ใช้ GPS'}</span>
+          </button>
           {notice && <p className="scanex-deliver__notice" role="status">{notice}</p>}
         </div>}
         {syncMsg && <p className="scanex-load__msg" role="alert">{syncMsg}</p>}
         {refused.length > 0 && <p className="scanex-load__msg">ระบบไม่รับ {refused.length} รายการ</p>}
+        {sortedDealers.length > 0 && <h2 className="scanex-dh__heading">ร้านในเที่ยวนี้</h2>}
         {sortedDealers.map(d => {
           const complete = d.need > 0 && d.have >= d.need
-          return <details key={d.dealerCode} className="scanex-group scanex-dg">
+          const state = d.need <= 0 ? 'empty' : complete ? 'done' : d.have > 0 ? 'partial' : 'pending'
+          const label = state === 'empty' ? 'ไม่มีรายการ' : state === 'done' ? '✓ ส่งครบ' : state === 'partial' ? 'ส่งบางส่วน' : 'ยังไม่ส่ง'
+          return <details key={d.dealerCode} className="scanex-dh__dealer">
             <summary>
-              <span className="scanex-dg__head">
-                <span className="scanex-dg__code">{d.dealerCode}</span>
-                {d.name && <span className="scanex-dg__name">{d.name}</span>}
+              <span className="scanex-dh__identity">
+                <span className="scanex-dh__code">{d.dealerCode}</span>
+                {d.name && <span className="scanex-dh__name">{d.name}</span>}
               </span>
-              <span className={complete ? 'scanex-tag is-ok' : 'scanex-tag is-wait'}>{complete ? '✓ ครบ' : `${d.have}/${d.need}`}</span>
+              <span className="scanex-dh__result">
+                <strong>{d.have}/{d.need} ชิ้น</strong>
+                <span className={`scanex-dh__status is-${state}`}>{label}</span>
+              </span>
+              <svg className="scanex-dh__chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
             </summary>
             {(d.missing || d.lat === null) && <p className="scanex-deliver__warn">ใช้ได้เฉพาะ QR</p>}
-            <ul>
+            <ul className="scanex-dh__parts">
               {d.parts.map(p => <li key={p.partNo}>
-                <span className="scanex-group__part scanex-dg__part">{p.partNo}</span>
-                <span className="scanex-group__count scanex-dg__count">{p.have}/{p.need}</span>
+                <span className="scanex-dh__part">{p.partNo}</span>
+                <span className="scanex-dh__part-count">{p.have}/{p.need}</span>
               </li>)}
             </ul>
           </details>

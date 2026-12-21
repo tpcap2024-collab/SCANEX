@@ -65,7 +65,7 @@ function PointsHistory({ points, error, onBack, theme }: { theme: Theme; points:
     </section>
   </main>
 }
-function Login({ notice, onLogin }: { notice: string; onLogin: (session: Session) => void }) {
+function Login({ notice, onLogin, theme }: { theme: Theme; notice: string; onLogin: (session: Session) => void }) {
   const [employeeId, setEmployeeId] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
@@ -88,7 +88,7 @@ function Login({ notice, onLogin }: { notice: string; onLogin: (session: Session
     setError(loginErrors[code] ?? (status === 429 ? loginErrors.locked : 'เข้าสู่ระบบไม่สำเร็จ กรุณาลองใหม่'))
   }
   return (
-    <main className="scanex-home" lang="th">
+    <main className="scanex-home" data-scanex-theme={theme} lang="th">
       <header className="scanex-home__header">
         <img src={`${import.meta.env.BASE_URL}pwa-192x192.png`} alt="" width="56" height="56" />
         <div className="scanex-home__brand"><h1>SCANEX</h1><p>ระบบสแกนและตรวจสอบการส่งสินค้า</p></div>
@@ -330,7 +330,7 @@ function App() {
     return () => window.clearInterval(timer)
   }, [session])
   if (!session) {
-    return <Login notice={notice} onLogin={next => {
+    return <Login theme={theme} notice={notice} onLogin={next => {
       saveSession(next)
       clearRoute()
       setRoute('')
@@ -341,16 +341,16 @@ function App() {
   }
   const expired = () => logout('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่')
   if (view === 'route') {
-    return <RouteScanner onCancel={() => setView('home')} onFound={next => { saveRoute(next); setRoute(next); setView('home') }} />
+    return <div className="scanex-work-theme" data-scanex-theme={theme}>{<RouteScanner onCancel={() => setView('home')} onFound={next => { saveRoute(next); setRoute(next); setView('home') }} />}</div>
   }
   if (view === 'load' && route) {
-    return <LoadingScanner route={route} token={session.token} onBack={() => { expireHome(homeKey(session.employeeId, 'done', route, bangkokDate())); setView('home') }} onSessionExpired={expired} />
+    return <div className="scanex-work-theme" data-scanex-theme={theme}>{<LoadingScanner route={route} token={session.token} onBack={() => { expireHome(homeKey(session.employeeId, 'done', route, bangkokDate())); setView('home') }} onSessionExpired={expired} />}</div>
   }
   if (view === 'deliver' && route) {
-    return <DeliveryScanner route={route} token={session.token} onBack={() => { expireHome(homeKey(session.employeeId, 'done', route, bangkokDate())); expireHome(homeKey(session.employeeId, 'points')); setView('home') }} onSessionExpired={expired} />
+    return <div className="scanex-work-theme" data-scanex-theme={theme}>{<DeliveryScanner route={route} token={session.token} onBack={() => { expireHome(homeKey(session.employeeId, 'done', route, bangkokDate())); expireHome(homeKey(session.employeeId, 'points')); setView('home') }} onSessionExpired={expired} />}</div>
   }
   if (view === 'list' && route) {
-    return <PartsList route={route} token={session.token} onBack={() => setView('home')} onSessionExpired={expired} />
+    return <div className="scanex-work-theme" data-scanex-theme={theme}>{<PartsList route={route} token={session.token} onBack={() => setView('home')} onSessionExpired={expired} />}</div>
   }
   return <Home theme={theme} onThemeChange={changeTheme} key={`${session.employeeId}:${route}`} session={session} route={route}
     onScanRoute={() => { unlockSounds(); setView('route') }}

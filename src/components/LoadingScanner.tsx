@@ -592,8 +592,8 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   const [flash, setFlash] = useState<Flash>('')
   const [repeat, setRepeat] = useState<{ dealerCode: string; partNo: string; count: number } | null>(null)
   const repeatAnswer = useRef<((count: boolean) => void) | null>(null)
-  const [editing, setEditing] = useState(false)
-  const [selected, setSelected] = useState<string[]>([])
+  const [deleting, setDeleting] = useState(false)
+  const deleteBusy = useRef(false)
   const [stage, setStage] = useState<Stage>('idle')
   const [review, setReview] = useState<TripItem[] | null>(null)
   const [message, setMessage] = useState('')
@@ -605,7 +605,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   const pending = rows.filter(row => !row.synced).length
   const tripPending = tripRows.filter(row => !row.synced).length
   const otherPending = pending - tripPending
-  const busy = stage !== 'idle'
+  const busy = stage !== 'idle' || deleting
   function answerRepeat(count: boolean) {
     const resolve = repeatAnswer.current
     repeatAnswer.current = null
@@ -810,8 +810,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) { setStatus('ต้องเปิดผ่าน HTTPS'); return }
     // Unlock sounds during this tap.
     unlockSounds()
-    setEditing(false)
-    setSelected([])
     const id = ++loopId.current
     setStatus('กำลังเปิดกล้อง…')
     try {
@@ -848,16 +846,25 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       setTorchOn(next)
     } catch { setTorchAvailable(false) }
   }
-  function toggle(id: string) {
-    setSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id])
-  }
-  // Only rows not yet sent can be deleted here: sent rows are in the sheet.
-  function deleteSelected() {
-    if (syncBusy.current || !selected.length) return
-    const chosen = new Set(selected)
-    if (!window.confirm(`ลบ ${chosen.size} รายการที่ยังไม่ได้ส่ง?`)) return
-    saveRows(rowsRef.current.filter(row => !(chosen.has(row.id) && !row.synced)))
-    setSelected([])
+  async function deleteRow(row: TestRow) {
+    if (deleteBusy.current || syncBusy.current || busy || locked || row.locked || !isThisTrip(row)) return
+    if (!window.confirm(`ยืนยันลบรายการ ${row.partNo}?`)) return
+    stopCamera()
+    deleteBusy.current = true
+    setDeleting(true)
+    setMessage('')
+    try {
+      const response = await fetch(`${apiBase}/api/loading-delete`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ scanId: row.id, route, date: tripDate }), signal: AbortSignal.timeout(90000),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (response.status === 401) { onSessionExpired(); return }
+      if (!response.ok || data.ok !== true) { setMessage(response.status === 409 ? 'เที่ยวนี้ถูกล็อกแล้ว' : 'ลบไม่สำเร็จ กรุณาลองใหม่'); return }
+      saveRows(rowsRef.current.filter(r => r.id !== row.id))
+      setMessage('')
+    } catch { setMessage('ยังยืนยันการลบไม่ได้ กรุณาลองใหม่') }
+    finally { deleteBusy.current = false; setDeleting(false) }
   }
   // Send one batch (max 100) of unsent rows.
   async function syncBatch(): Promise<SyncResult> {
@@ -905,10 +912,8 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   }
   // ยืนยันขึ้นอะไหล่ครบ: send pending rows, show the sheet's count per dealer, then lock the trip.
   async function startConfirm() {
-    if (busy || locked) return
+    if (busy || locked || deleteBusy.current) return
     stopCamera()
-    setEditing(false)
-    setSelected([])
     setMessage('')
     setStage('syncing')
     const synced = await syncAll()
@@ -979,7 +984,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       {/* Pinned top: back, title, Route + date, camera, status and scan buttons. */}
       <div className="scanex-load__top">
         <header className="scanex-load__bar">
-          <button type="button" className="scanex-load__back" style={backButtonStyle} onClick={() => { stopCamera(); onBack() }}>กลับ</button>
+          <button type="button" className="scanex-load__back" style={backButtonStyle} disabled={deleting} onClick={() => { stopCamera(); onBack() }}>กลับ</button>
           <h1>สแกนขึ้นอะไหล่</h1>
           <span className="scanex-chip">{route} · {thaiDate(tripDate)}</span>
         </header>
@@ -1021,12 +1026,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         </div>
         <div className="scanex-load__listhead">
           <h2>รายการตามร้าน</h2>
-          {!locked && tripPending > 0 && !scanning && <button type="button" className="scanex-load__link" disabled={busy}
-            onClick={() => { setEditing(!editing); setSelected([]) }}>{editing ? 'เสร็จ' : 'แก้ไขรายการ'}</button>}
         </div>
-        {editing && <div className="scanex-load__row">
-          <button type="button" className="scanex-load__danger" disabled={!selected.length} onClick={deleteSelected}>ลบที่เลือก ({selected.length})</button>
-        </div>}
         {locked
           ? sheetGroups.map(group => <details key={group.dealerCode} className="scanex-group scanex-dg">
             <summary>
@@ -1049,10 +1049,10 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
               </summary>
               <ul>
                 {[...group.items].reverse().map(row => <li key={row.id}>
-                  {editing && !row.synced && <input type="checkbox" checked={selected.includes(row.id)} onChange={() => toggle(row.id)} aria-label={`เลือก ${row.partNo}`} />}
                   <span className="scanex-group__part scanex-dg__part">{row.partNo}</span>
                   <span className="scanex-group__time">{thaiTime(row.scannedAt)}</span>
                   <span className={row.synced ? 'scanex-tag is-ok' : row.locked ? 'scanex-tag is-bad' : 'scanex-tag is-wait'}>{row.synced ? 'ส่งแล้ว' : row.locked ? 'ถูกล็อก' : 'รอส่ง'}</span>
+                  <button type="button" className="scanex-load__delete" disabled={busy || row.locked} aria-label={`ลบ ${row.partNo}`} onClick={() => void deleteRow(row)}>×</button>
                 </li>)}
               </ul>
             </details>)}

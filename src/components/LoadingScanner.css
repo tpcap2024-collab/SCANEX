@@ -81,3 +81,5 @@
 .scanex-loading button:focus-visible, .scanex-list__filter input:focus-visible { outline: 3px solid #7cf0ff; outline-offset: 2px; }
 /* Short screens: let the camera scroll away so the list stays usable. */
 @media (max-height: 620px) { .scanex-load__top { position: static; } }
+
+.scanex-loading .scanex-load__delete { width:44px; min-height:44px; flex:0 0 44px; padding:0; border:1px solid #b91c1c; background:#b91c1c; color:#fff; font-size:24px; line-height:1; }

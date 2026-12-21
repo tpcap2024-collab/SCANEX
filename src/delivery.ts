@@ -6,7 +6,7 @@ export type PartCount = { dealerCode: string; partNo: string; count: number }
 export type DeliveryInfo = { status: 'OPEN' | 'CONFIRMED'; loaded: PartCount[]; delivered: PartCount[]; dealers: DealerInfo[]; completed: boolean; awarded: boolean }
 export type CheckinMethod = 'QR' | 'GPS' | 'GPS_OUT'
 export type Checkin = { id: string; route: string; date: string; dealerCode: string; method: CheckinMethod; checkedAt: string; lat?: number; lng?: number; accuracy?: number; synced: boolean }
-export type DeliveryRow = { id: string; route: string; date: string; dealerCode: string; partNo: string; deliveredAt: string; checkinId: string; synced: boolean; rejected?: string }
+export type DeliveryRow = { id: string; route: string; date: string; dealerCode: string; partNo: string; deliveredAt: string; checkinId: string; synced: boolean; rejected?: string; originalPartNo?: string }
 export type DeliveryQueue = { checkins: Checkin[]; rows: DeliveryRow[] }
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object'
 const isStr = (v: unknown): v is string => typeof v === 'string'
@@ -61,7 +61,7 @@ export async function sendDelivery(token: string, route: string, date: string, c
   const { status, data } = await postApi('/api/delivery-sync', {
     route, date,
     checkins: checkins.map(({ id, dealerCode, method, checkedAt, lat, lng, accuracy }) => ({ id, dealerCode, method, checkedAt, lat: lat ?? null, lng: lng ?? null, accuracy: accuracy ?? null })),
-    rows: rows.map(({ id, dealerCode, partNo, deliveredAt, checkinId }) => ({ id, dealerCode, partNo, deliveredAt, checkinId })),
+    rows: rows.map(({ id, dealerCode, partNo, deliveredAt, checkinId, originalPartNo }) => ({ id, dealerCode, partNo, deliveredAt, checkinId, originalPartNo })),
   }, token)
   const info = status === 200 ? readInfo(data) : null
   const ids = (v: unknown) => Array.isArray(v) ? v.filter(isStr) : []

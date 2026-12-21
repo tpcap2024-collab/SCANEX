@@ -73,6 +73,8 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   const [syncing, setSyncing] = useState(false)
   const [scanning, setScanning] = useState(false)
   const [status, setStatus] = useState('')
+  const correctionBusy = useRef(false)
+  const [correcting, setCorrecting] = useState(false)
   const [similar, setSimilar] = useState<{ scanned: string; candidates: string[] } | null>(null)
   const [flash, setFlash] = useState<Flash>('')
   const [torchAvailable, setTorchAvailable] = useState(false)
@@ -103,7 +105,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     const loaded = new Map<string, number>(), done = new Map<string, number>()
     for (const c of src?.loaded ?? []) loaded.set(keyOf(c.dealerCode, c.partNo), c.count)
     for (const c of src?.delivered ?? []) done.set(keyOf(c.dealerCode, c.partNo), c.count)
-    for (const r of q.rows) if (r.route === route && r.date === day && !r.synced && !r.rejected) done.set(keyOf(r.dealerCode, r.partNo), (done.get(keyOf(r.dealerCode, r.partNo)) ?? 0) + 1)
+    for (const r of q.rows) if (r.route === route && r.date === day && !r.synced && !r.rejected && !r.originalPartNo) done.set(keyOf(r.dealerCode, r.partNo), (done.get(keyOf(r.dealerCode, r.partNo)) ?? 0) + 1)
     return { loaded, done }
   }
   // ---- Load trip ----
@@ -323,8 +325,28 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
       handleReading(reading)
     }
   }
+  async function confirmCorrection(originalPartNo: string) {
+    if (!similar || !here || correctionBusy.current || syncBusy.current || !navigator.onLine) return
+    if (!similar.candidates.includes(originalPartNo) || !oneDifferent(originalPartNo,similar.scanned)) return
+    if (!window.confirm(`ยืนยันว่าฉลากจริงคือ ${similar.scanned} และแก้จาก ${originalPartNo}?`)) return
+    correctionBusy.current=true; setCorrecting(true)
+    try {
+      const q=queueRef.current
+      if(q.rows.some(r=>r.route===route && r.date===dateRef.current && !r.synced && !r.rejected)) {setStatus('กรุณาส่งข้อมูลที่ค้างก่อน');return}
+      const row: DeliveryRow={id:crypto.randomUUID(),route,date:dateRef.current,dealerCode:here.dealerCode,partNo:similar.scanned,originalPartNo,deliveredAt:new Date().toISOString(),checkinId:here.checkinId,synced:false}
+      writeQueue({...q,rows:[...q.rows,row]})
+      setSimilar(null)
+      setStatus('กำลังยืนยันการแก้ไข')
+      await syncNow()
+      const result=queueRef.current.rows.find(r=>r.id===row.id)
+      if(result?.synced){signal('ok');setStatus('แก้ไขและส่งแล้ว '+row.partNo)}
+      else if(result?.rejected){signal('err');setStatus('ไม่อนุญาตให้แก้ไขรายการนี้')}
+      else setStatus('รอยืนยันการแก้ไข กรุณาส่งข้อมูลอีกครั้ง')
+    } finally {correctionBusy.current=false;setCorrecting(false)}
+  }
   async function startCamera() {
-    if (streamRef.current || !here || similar) return
+    if (streamRef.current || !here || similar || correctionBusy.current) return
+    if(queueRef.current.rows.some(r=>r.route===route && r.date===dateRef.current && r.originalPartNo && !r.synced && !r.rejected)){setStatus('กรุณาส่งข้อมูลที่ค้างก่อน');void syncNow();return}
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) { setStatus('ต้องเปิดผ่าน HTTPS'); return }
     unlockSounds()
     const id = ++loopId.current
@@ -477,9 +499,9 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
               <h2 id="scanex-similar" style={{ color: '#fbbf24', margin: 0 }}>พบรายการใกล้เคียง</h2>
               <span>สแกนได้: <b>{similar.scanned}</b></span>
               <span>รายการขึ้นรถที่ยังส่งไม่ครบ</span>
-              {similar.candidates.map(part => <div key={part} style={{ fontFamily: 'monospace', fontSize: '1.15rem', overflowWrap: 'anywhere' }}>{[...part].map((ch, i) => <span key={i} style={ch !== similar.scanned[i] ? { color: '#fbbf24', fontWeight: 900, textDecoration: 'underline' } : undefined}>{ch}</span>)}</div>)}
+              {similar.candidates.map(part => <div key={part} style={{display:'grid',gap:8}}><b>{part}</b><button type="button" disabled={correcting || syncing || !navigator.onLine} style={{background:'#166534',color:'#fff',minHeight:48,borderRadius:10}} onClick={()=>void confirmCorrection(part)}>ยืนยันแก้ไขและส่ง</button></div>)}
               <p style={{ margin: 0 }}>ยังไม่ได้บันทึกการส่ง กรุณาตรวจสอบฉลาก</p>
-              <button type="button" style={backButtonStyle} onClick={() => { setSimilar(null); setStatus('ตรวจสอบฉลากแล้วเริ่มสแกนใหม่') }}>กลับ</button>
+              <button type="button" style={backButtonStyle} disabled={correcting} onClick={() => { setSimilar(null); setStatus('ตรวจสอบฉลากแล้วเริ่มสแกนใหม่') }}>กลับ</button>
             </div>
           </div>}
 {shopConfirm === 'done' && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-shop-done" style={{ background: '#0a1424' }}>

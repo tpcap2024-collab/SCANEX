@@ -131,3 +131,19 @@
 }
 .scanex-camera-mode__overlay .scanex-mode-selector__note,
 .scanex-camera-mode__idle--no-note .scanex-mode-selector__note { display: none; }
+
+/* V24.5: constrain the camera to its parent and reserve a clear button margin. */
+.scanex-camera-mode { width: 100%; max-width: 100%; box-sizing: border-box; }
+.scanex-camera-mode .scanex-camera-mode__stage {
+  width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
+  min-height: 280px; min-height: calc(45cqw + 148px);
+}
+.scanex-camera-mode__overlay { inset-inline: 10px; bottom: 10px; }
+.scanex-camera-mode__overlay .scanex-mode-selector__options {
+  grid-template-columns: repeat(2, minmax(0, 96px)); width: 100%;
+}
+.scanex-loading .scanex-camera-mode__overlay .scanex-mode-selector__button {
+  width: 100%; min-width: 0; box-sizing: border-box;
+  height: 56px; min-height: 56px; border-width: 2px; box-shadow: none;
+}
+.scanex-loading .scanex-camera-mode__overlay .scanex-mode-selector__button[aria-pressed='true'] { box-shadow: none; }

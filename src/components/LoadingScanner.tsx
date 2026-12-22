@@ -1,3 +1,4 @@
+import ScanModeSelector, { type ScanMode } from './ScanModeSelector'
 import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
 import { startLabelExitMonitor } from '../ocr'
@@ -587,6 +588,17 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   const workerRef = useRef<Worker | null>(null)
   const loopId = useRef(0)
   const resetEpoch = useRef(0)
+  const [scanMode, setScanMode] = useState<ScanMode>('parts')
+  const scanModeRef = useRef<ScanMode>('parts')
+  const modeEpoch = useRef(0)
+  function selectScanMode(next: ScanMode) {
+    if (scanModeRef.current === next) return
+    scanModeRef.current = next
+    modeEpoch.current++
+    setScanMode(next)
+    setFlash('')
+    setStatus('')
+  }
   const focusBusy = useRef(false)
   const [refocusing, setRefocusing] = useState(false)
   const syncBusy = useRef(false)
@@ -739,10 +751,11 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       return
     }
     let exitGeneration = 0
+    let appliedMode = modeEpoch.current
     let appliedReset = resetEpoch.current
     const monitorVideo = videoRef.current, monitorGuide = guideRef.current
     const stopExitMonitor = monitorVideo && monitorGuide
-      ? startLabelExitMonitor(monitorVideo, monitorGuide, active, () => !armed && !focusBusy.current && appliedReset === resetEpoch.current, () => {
+      ? startLabelExitMonitor(monitorVideo, monitorGuide, active, () => scanModeRef.current === 'parts' && appliedMode === modeEpoch.current && !armed && !focusBusy.current && appliedReset === resetEpoch.current, () => {
           armed = true; emptyFrames = 0; pendingKey = ''; exitGeneration++
         }) : () => undefined
     try {
@@ -750,7 +763,12 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       await sleep(50)
       const video = videoRef.current, guide = guideRef.current
       if (!active() || !video || !guide || video.readyState < 2) continue
-        if (focusBusy.current) continue
+        if (appliedMode !== modeEpoch.current) {
+          appliedMode = modeEpoch.current
+          pendingKey = ''; emptyFrames = 0
+          // Mode changes must not unlock the last accepted parts label.
+        }
+        if (scanModeRef.current !== 'parts' || focusBusy.current) continue
         if (appliedReset !== resetEpoch.current) {
           appliedReset = resetEpoch.current
           pendingKey = ''; emptyFrames = 0; exitGeneration++
@@ -759,6 +777,8 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         }
         const capturedReset = resetEpoch.current
         const capturedGeneration = exitGeneration
+        const capturedMode = modeEpoch.current
+        const currentRead = () => active() && capturedReset === resetEpoch.current && capturedMode === modeEpoch.current
       let labels: HTMLCanvasElement[] = []
       let anchors: AnchorRead[] = []
       let frame: HTMLCanvasElement | null = null
@@ -777,18 +797,18 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       let byBox: { reading: Reading; anchor: AnchorRead } | null = null
       let byLabel: { reading: Reading; label: HTMLCanvasElement } | null = null
       try {
-        if (anchors.length) byBox = await readAnchors(worker, anchors, () => active() && capturedReset === resetEpoch.current)
+        if (anchors.length) byBox = await readAnchors(worker, anchors, currentRead)
         const box = byBox?.reading
         const boxComplete = Boolean(box && !box.conflict && box.dealerCode && box.partNo)
         // V22: only a unique anchor with two high-confidence exact first reads qualifies.
-    if (active() && capturedReset === resetEpoch.current && !box?.conflict && !(anchors.length === 1 && boxComplete && box?.fast)) {
+    if (currentRead() && !box?.conflict && !(anchors.length === 1 && boxComplete && box?.fast)) {
           if (anchors.length && frame) labels = findPhotoLabels(frame)
           // Box read complete: one quick cross-check with fixed boxes. Otherwise: full label-edge read.
-          if (labels.length) byLabel = await readLabels(worker, boxComplete ? labels.slice(0, 1) : labels, () => active() && capturedReset === resetEpoch.current, !boxComplete)
+          if (labels.length) byLabel = await readLabels(worker, boxComplete ? labels.slice(0, 1) : labels, currentRead, !boxComplete)
         }
       } catch { byBox = null; byLabel = null }
       if (!active()) return
-      if (capturedGeneration !== exitGeneration || capturedReset !== resetEpoch.current) continue
+      if (capturedGeneration !== exitGeneration || !currentRead()) continue
       const a = byBox?.reading, b = byLabel?.reading
       const disagree = (x?: string, y?: string) => Boolean(x && y && x !== y)
       const reading: Reading | null = a || b ? {
@@ -1068,6 +1088,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         {locked
           ? <p className="scanex-load__locked" role="status">✓ ยืนยันแล้ว{trip?.confirmedBy ? ` · ${trip.confirmedBy}` : ''}{trip?.confirmedAt ? ` · ${thaiTime(trip.confirmedAt)}` : ''}<br /><small>แก้ไขได้เมื่อหัวหน้าปลดล็อก</small></p>
           : <>
+            <ScanModeSelector value={scanMode} onChange={selectScanMode} disabled={busy || !!repeat || refocusing} />
             <div className="scanex-loading__stage" hidden={!scanning}>
               <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
               <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
@@ -1085,7 +1106,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
             {scanning
               ? <div className="scanex-load__row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 3fr) minmax(0, 1fr)', gap: 4 }}>
                   <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, fontSize: 'clamp(10px, 3vw, 14px)', whiteSpace: 'nowrap', background: '#b91c1c', color: '#fff' }} onClick={stopCamera}>หยุดสแกน</button>
-                  <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#0284c7', color: '#fff' }} disabled={refocusing || !!repeat} onClick={() => void resetAndRefocus()}>{refocusing ? 'กำลังโฟกัส…' : 'ตรวจจับ'}</button>
+                  <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#0284c7', color: '#fff' }} disabled={scanMode !== 'parts' || refocusing || !!repeat} onClick={() => void resetAndRefocus()}>{refocusing ? 'กำลังโฟกัส…' : 'ตรวจจับ'}</button>
                   {<button disabled={!torchAvailable} type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#facc15', color: '#111827', fontSize: 'clamp(10px, 3vw, 14px)', whiteSpace: 'nowrap' }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
                 </div>
               : <button type="button" disabled={busy} onClick={() => void startCamera()} style={startStyle}>

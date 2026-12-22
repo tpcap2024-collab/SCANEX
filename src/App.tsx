@@ -3,6 +3,7 @@ import DeliveryScanner from './components/DeliveryScanner'
 import LoadingScanner from './components/LoadingScanner'
 import PartsList from './components/PartsList'
 import RouteScanner from './components/RouteScanner'
+import DeliveryTracking from './components/DeliveryTracking'
 import { deliveryPendingCount, fetchDelivery } from './delivery'
 import { apiBase, clearRoute, clearSession, loadRoute, loadSession, pendingCount, postApi, saveRoute, saveSession, type Session } from './session'
 import { unlockSounds } from './sound'
@@ -16,7 +17,7 @@ function loadTheme(): Theme {
   try { return window.localStorage.getItem(themeKey) === 'light' ? 'light' : 'dark' }
   catch { return 'dark' }
 }
-type View = 'home' | 'route' | 'load' | 'deliver' | 'list'
+type View = 'home' | 'route' | 'load' | 'deliver' | 'list' | 'tracking'
 type Points = { total: number; trips: number; recent: { tripKey: string; points: number; awardedAt: string }[] }
 const loginErrors: Record<string, string> = {
   invalid_login: 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง',
@@ -172,8 +173,8 @@ function PasswordSettings({ session, onBack, onExpired, theme, onThemeChange }: 
     </section>
   </main>
 }
-function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenList, onLogout, onExpired, theme, onThemeChange }: ThemeSettings & {
-  session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onOpenDeliver: () => void; onOpenList: () => void; onLogout: () => void; onExpired: () => void
+function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenList, onOpenTracking, onLogout, onExpired, theme, onThemeChange }: ThemeSettings & {
+  session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onOpenDeliver: () => void; onOpenList: () => void; onOpenTracking: () => void; onLogout: () => void; onExpired: () => void
 }) {
   const [day, setDay] = useState(bangkokDate())
   const [showPointsHistory, setShowPointsHistory] = useState(false)
@@ -293,9 +294,9 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
           <MenuIcon kind="list" /><span>รายการอะไหล่</span>
           {!canList && <StatusMark done={false} />}
         </button>
-        <button type="button" disabled aria-label="รายงานความคืบหน้า ล็อก" style={statusTileStyle}>
-          <MenuIcon kind="report" /><span>รายงานความคืบหน้า</span>
-          <StatusMark done={false} />
+        <button type="button" disabled={locked} onClick={() => guard(!locked, onOpenTracking)} aria-label={locked ? 'ติดตามการจัดส่ง ล็อก' : undefined} style={locked ? statusTileStyle : undefined}>
+          <MenuIcon kind="report" /><span>ติดตามการจัดส่ง</span>
+          {locked && <StatusMark done={false} />}
         </button>
       </nav>
       <footer className="scanex-home__footer">Scan Smart. Deliver Right.</footer>
@@ -342,7 +343,7 @@ function App() {
           window.history.back()
           return
         }
-      } else if (current === 'route' || current === 'list') {
+      } else if (current === 'route' || current === 'list' || current === 'tracking') {
         setView('home')
       }
       arm()
@@ -406,6 +407,9 @@ function App() {
   if (view === 'deliver' && route) {
     return <div className="scanex-work-theme" data-scanex-theme={theme}>{<DeliveryScanner route={route} token={session.token} onBack={() => { expireHome(homeKey(session.employeeId, 'done', route, bangkokDate())); expireHome(homeKey(session.employeeId, 'points')); setView('home') }} onSessionExpired={expired} />}</div>
   }
+  if (view === 'tracking' && route) {
+    return <div className="scanex-work-theme" data-scanex-theme={theme}>{<DeliveryTracking route={route} token={session.token} driverName={session.name || session.employeeId} employeeId={session.employeeId} onBack={() => setView('home')} onSessionExpired={expired} />}</div>
+  }
   if (view === 'list' && route) {
     return <div className="scanex-work-theme" data-scanex-theme={theme}>{<PartsList route={route} token={session.token} onBack={() => setView('home')} onSessionExpired={expired} />}</div>
   }
@@ -414,6 +418,7 @@ function App() {
     onOpenLoad={() => setView('load')}
     onOpenDeliver={() => { unlockSounds(); setView('deliver') }}
     onOpenList={() => setView('list')}
+    onOpenTracking={() => setView('tracking')}
     onLogout={() => { if (window.confirm('ออกจากระบบ?')) logout() }}
     onExpired={expired} />
 }

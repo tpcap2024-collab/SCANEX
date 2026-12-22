@@ -1,7 +1,7 @@
-/** Whole-label preview: align a single complete dealer sticker in a 3:1 guide. */
+/** Whole-label preview: align a single complete dealer sticker in the guide. */
 export type PlasticDealerReading = { dealerCode: string; confidence: number }
 type PlasticWorker = { recognize(image: HTMLCanvasElement): Promise<{ data: { text: string; confidence: number } }> }
-type PlasticReadOptions = { active?: () => boolean; allowedDealers?: ReadonlySet<string> }
+type PlasticReadOptions = { active?: () => boolean; allowedDealers?: ReadonlySet<string>; locateLabels?: (frame: HTMLCanvasElement) => HTMLCanvasElement[] }
 const minConfidence = 75
 const pad = 16
 const primary = [.385, .24, .735, .565] as const
@@ -24,7 +24,7 @@ function region(video: HTMLVideoElement, guide: HTMLElement) {
       g.left < v.left || g.top < v.top || g.right > v.right || g.bottom > v.bottom ||
       x + w > video.videoWidth + .01 || y + h > video.videoHeight + .01) return null
   const canvas = document.createElement('canvas')
-  const ratio = Math.min(1, 1080 / w)
+  const ratio = Math.min(1, 1280 / w)
   canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio)
   const ctx = canvas.getContext('2d')
   if (!ctx) return null
@@ -71,10 +71,12 @@ function contrast({ canvas, ctx }: NonNullable<ReturnType<typeof dealerStrip>>) 
 
 /** The existing single-line worker remains unchanged. No counting or writes. */
 export async function readPlasticDealer(worker: PlasticWorker, video: HTMLVideoElement, guide: HTMLElement,
-  { active = () => true, allowedDealers }: PlasticReadOptions = {}): Promise<PlasticDealerReading | null> {
+  { active = () => true, allowedDealers, locateLabels }: PlasticReadOptions = {}): Promise<PlasticDealerReading | null> {
   if (!active()) return null
-  const label = region(video, guide)
-  if (!label) return null
+  const frame = region(video, guide)
+  if (!frame) return null
+  const candidates = locateLabels ? locateLabels(frame) : []
+  const label = candidates[0] ?? frame
   let seen: string | null = null
   for (let pass = 0; pass < 3; pass++) {
     if (!active()) return null

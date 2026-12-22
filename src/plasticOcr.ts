@@ -119,36 +119,61 @@ function contrast({ canvas, ctx }: NonNullable<ReturnType<typeof dealerStrip>>) 
   return true
 }
 
-/** The existing single-line worker remains unchanged. No counting or writes. */
+// V24: read the central text area first, without requiring a label edge.
+// A complete, standalone code is required; never take a prefix of Sticker No.
+export function parseDirectDealer(text: string): string | null {
+  const normalized = text.normalize('NFKC').toUpperCase()
+  const matches = normalized.match(/(?<![A-Z0-9])[0-9](?:[ \t]*[0-9]){4}[ \t]*[A-Z](?![A-Z0-9])/g) ?? []
+  const codes = [...new Set(matches.map(code => code.replace(/[ \t]/g, '')))]
+  return codes.length === 1 ? codes[0] : null
+}
 export async function readPlasticDealer(worker: PlasticWorker, video: HTMLVideoElement, guide: HTMLElement,
   { active = () => true, allowedDealers, locateLabels }: PlasticReadOptions = {}): Promise<PlasticDealerReading | null> {
   if (!active()) return null
   const frame = region(video, guide)
-  if (!frame) { return null }
-  const expanded = region(video, guide, .25)
-  const candidates = locateLabels ? locateLabels(frame) : []
-  const wider = expanded && locateLabels ? locateLabels(expanded) : []
-  const labels = [...candidates, ...wider].slice(0, 4)
-  if (!labels.length) labels.push(frame)
-  let seen: string | null = null
-  // Restore the shared worker before returning to parts mode.
-  try {
-  await worker.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' })
-  for (const label of labels) {
-  for (let pass = 0; pass < 4; pass++) {
+  if (!frame) return null
+  let seen = ''
+  let conflict = false
+  // Keep the shared worker in its original single-line mode on exit.
+  const parameters = (mode: '7' | '11', whitelist: string) => worker.setParameters({
+    tessedit_char_whitelist: whitelist, tessedit_pageseg_mode: mode,
+  } as { tessedit_char_whitelist: string })
+  const attempt = async (canvas: HTMLCanvasElement, direct: boolean) => {
     if (!active()) return null
-    const strip = pass === 0 ? (smartStrip(label) ?? dealerStrip(label, primary)) : dealerStrip(label, pass === 1 ? primary : pass === 2 ? higher : primary)
-    if (!strip || (pass >= 2 && !contrast(strip))) continue
-    // Publish only completed attempts, so the last raw result stays readable.
-    const { data } = await worker.recognize(strip.canvas)
+    const { data } = await worker.recognize(canvas)
     if (!active()) return null
-    const dealerCode = parsePlasticDealer(data.text)
-    if (!dealerCode || (allowedDealers && !allowedDealers.has(dealerCode))) continue
-    if (seen && seen !== dealerCode) { return null }
+    const dealerCode = direct ? parseDirectDealer(data.text) : parsePlasticDealer(data.text)
+    if (!dealerCode || (allowedDealers && !allowedDealers.has(dealerCode))) return null
+    if (seen && seen !== dealerCode) { conflict = true; return null }
     seen = dealerCode
-    if (Number.isFinite(data.confidence) && data.confidence >= minConfidence) { return { dealerCode, confidence: data.confidence } }
+    return Number.isFinite(data.confidence) && data.confidence >= minConfidence
+      ? { dealerCode, confidence: data.confidence } : null
   }
-  }
-  return null
-  } finally { await worker.setParameters({ tessedit_char_whitelist: '' }) }
+  try {
+    // Sparse text handles slanted lines and avoids forcing Thai + dealer into one line.
+    // Do not whitelist here: it could erase separators in the longer Sticker No.
+    await parameters('11', '')
+    const direct = dealerStrip(frame, [.24, .10, .84, .76])
+    if (direct) {
+      const result = await attempt(direct.canvas, true)
+      if (result || !active()) return result
+    }
+    // Only after the direct pass fails, reuse the existing perspective detector.
+    const labels = locateLabels?.(frame) ?? []
+    const label = labels[0] ?? frame
+    await parameters('7', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')
+    const strip = smartStrip(label) ?? dealerStrip(label, primary)
+    if (strip) {
+      const result = await attempt(strip.canvas, false)
+      if (conflict || !active()) return null
+      if (result) return result
+    }
+    // One final retry, rather than four passes across four labels.
+    const retry = dealerStrip(label, higher)
+    if (retry && contrast(retry)) {
+      const result = await attempt(retry.canvas, false)
+      return conflict ? null : result
+    }
+    return null
+  } finally { await parameters('7', '') }
 }

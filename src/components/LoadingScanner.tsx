@@ -1,3 +1,4 @@
+import { readPlasticDealer } from '../plasticOcr'
 import ScanModeSelector, { type ScanMode } from './ScanModeSelector'
 import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
@@ -762,6 +763,10 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     let armed = true, emptyFrames = 0, lastKey = '', lastSeenAt = 0
     // A reading is saved only when two consecutive frames agree: a one-off OCR misread is not saved.
     let pendingKey = ''
+    let plasticPending = ''
+    let plasticDisplayed = ''
+    let plasticFrameTime = -1
+    let nextPlasticRead = 0
     let starting = false
     let startupError = ''
     if (scanModeRef.current === 'parts') setStatus('เล็งฉลากให้อยู่ในกรอบ')
@@ -781,9 +786,10 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         if (appliedMode !== modeEpoch.current) {
           appliedMode = modeEpoch.current
           pendingKey = ''; emptyFrames = 0
+          plasticPending = ''; plasticDisplayed = ''; plasticFrameTime = -1; nextPlasticRead = 0
           // Mode changes must not unlock the last accepted parts label.
         }
-        if (scanModeRef.current !== 'parts' || focusBusy.current) continue
+        if (focusBusy.current) continue
         if (startupError) {
           setStatus(startupError)
           stopCamera()
@@ -797,7 +803,8 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
             void loadScannerWorker(getWorker, releaseWorker).then((next: Worker) => {
               if (!active()) { releaseWorker(next); return }
               workerRef.current = next
-              if (scanModeRef.current === 'parts') setStatus('เล็งฉลากให้อยู่ในกรอบ')
+              if (scanModeRef.current === 'plastic') setStatus('เล็งเฉพาะรหัสร้านตัวใหญ่ให้อยู่ในกรอบ')
+              else setStatus('เล็งฉลากให้อยู่ในกรอบ')
             }, (error: unknown) => {
               if (!active()) return
               console.warn('[SCANEX] OCR startup failed', error)
@@ -813,6 +820,34 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
           pendingKey = ''; emptyFrames = 0; exitGeneration++
           // Explicit operator request: re-arm once, then resume normal duplicate lock.
           armed = true; lastSeenAt = 0
+        }
+        if (scanModeRef.current === 'plastic') {
+          if (Date.now() < nextPlasticRead || video.currentTime === plasticFrameTime) continue
+          const epoch = modeEpoch.current
+          const currentPlastic = () => active() && modeEpoch.current === epoch && scanModeRef.current === 'plastic'
+          plasticFrameTime = video.currentTime
+          nextPlasticRead = Date.now() + 250
+          try {
+            const result = await readPlasticDealer(worker, video, guide, { active: currentPlastic })
+            if (!currentPlastic()) continue
+            if (!result) {
+              plasticPending = ''
+              if (!plasticDisplayed) setStatus('เล็งเฉพาะรหัสร้านตัวใหญ่ให้อยู่ในกรอบ')
+              continue
+            }
+            if (plasticPending === result.dealerCode && plasticDisplayed !== result.dealerCode) {
+              plasticDisplayed = result.dealerCode
+              setStatus(`อ่านได้: ${result.dealerCode} (ยังไม่บันทึก)`)
+            }
+            plasticPending = result.dealerCode
+          } catch (error) {
+            if (!currentPlastic()) continue
+            plasticPending = ''
+            console.warn('[SCANEX] Plastic OCR preview failed', error)
+            if (!plasticDisplayed) setStatus('อ่านรหัสร้านไม่สำเร็จ ลองเล็งใหม่')
+            nextPlasticRead = Date.now() + 750
+          }
+          continue
         }
         const capturedReset = resetEpoch.current
         const capturedGeneration = exitGeneration
@@ -1130,7 +1165,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
             <ScanModeSelector value={scanMode} onChange={selectScanMode} disabled={busy || !!repeat || refocusing} />
             <div className="scanex-loading__stage" hidden={!scanning}>
               <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
-              <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
+              <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: scanMode === 'plastic' ? '4 / 1' : '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
               <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ซ้ำ?' : flash === 'err' ? '✕' : '✓'}</div>
             </div>
             {(scanning || status) && <p className="scanex-load__status" role="status" aria-live="polite">{status}</p>}

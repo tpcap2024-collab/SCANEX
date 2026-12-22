@@ -1,4 +1,4 @@
-import { parsePlasticDealer, plasticDealerBounds } from '../plasticOcr'
+import { parsePlasticDealer, plasticDealerBounds, plasticLabelExitFrames } from '../plasticOcr'
 import ScanModeSelector, { type ScanMode } from './ScanModeSelector'
 import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
@@ -616,6 +616,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     scanModeRef.current = next
     modeEpoch.current++
     setScanMode(next)
+    setPlasticReceipt(null)
     setFlash('')
     setStatus('')
   }
@@ -632,6 +633,12 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   const locked = trip?.status === 'CONFIRMED'
   const [scanning, setScanning] = useState(false)
   const [status, setStatus] = useState('')
+  const [plasticReceipt, setPlasticReceipt] = useState<{ id: string; dealerCode: string; partNo: string } | null>(null)
+  useEffect(() => {
+    if (!plasticReceipt) return
+    const timer = window.setTimeout(() => setPlasticReceipt(current => current?.id === plasticReceipt.id ? null : current), 1100)
+    return () => window.clearTimeout(timer)
+  }, [plasticReceipt])
   const [flash, setFlash] = useState<Flash>('')
   const [repeat, setRepeat] = useState<{ dealerCode: string; partNo: string; count: number } | null>(null)
   const repeatAnswer = useRef<((count: boolean) => void) | null>(null)
@@ -663,6 +670,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     streamRef.current = null
     if (videoRef.current) videoRef.current.srcObject = null
     setScanning(false)
+    setPlasticReceipt(null)
     setTorchAvailable(false)
     setTorchOn(false)
   }
@@ -756,22 +764,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     }
     return fallback
   }
-  // Plastic uses the same camera crop, label detector, perspective correction,
-  // region canvas and single-line OCR/contrast retry as ordinary parts.
-  async function readPlasticOnSharedPath(worker: Worker, video: HTMLVideoElement, guide: HTMLElement, active: () => boolean) {
-    const frame = cropLabel(video, guide)
-    const labels = findPhotoLabels(frame)
-    for (const label of labels) {
-      for (const bounds of plasticDealerBounds) {
-        if (!active()) return null
-        const field = await readOcrField(worker, stickerRegion(label, bounds, 348), text => parsePlasticDealer(text) ?? '', active)
-        if (!field || !active()) return null
-        if (field.conflict) return null
-        if (field.value && field.confidence >= 75) return { dealerCode: field.value, confidence: field.confidence }
-      }
-    }
-    return null
-  }
   // Continuous scan: find label -> OCR Dealer + Part No. -> ask if already scanned in this trip -> save.
   async function runLoop(id: number) {
     const active = () => id === loopId.current
@@ -779,7 +771,8 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     let armed = true, emptyFrames = 0, lastKey = '', lastSeenAt = 0
     // A reading is saved only when two consecutive frames agree: a one-off OCR misread is not saved.
     let pendingKey = ''
-    let plasticArmed = true, plasticLast = '', plasticPrevious = '', plasticLastAt = 0, plasticGeneration = 0
+    let plasticArmed = true, plasticLast = '', plasticPrevious = ''
+    let plasticEmpty = 0, plasticPass = 0, plasticFrameTime = -1
     let starting = false
     let startupError = ''
     setStatus('เล็งฉลากให้อยู่ในกรอบ')
@@ -788,9 +781,8 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     let appliedReset = resetEpoch.current
     const monitorVideo = videoRef.current, monitorGuide = guideRef.current
     const stopExitMonitor = monitorVideo && monitorGuide
-      ? startLabelExitMonitor(monitorVideo, monitorGuide, active, () => appliedMode === modeEpoch.current && (scanModeRef.current === 'plastic' ? !plasticArmed : !armed) && !focusBusy.current && appliedReset === resetEpoch.current, () => {
-          if (scanModeRef.current === 'plastic') { plasticArmed = true; plasticPrevious = ''; plasticGeneration++ }
-            else { armed = true; emptyFrames = 0; pendingKey = ''; exitGeneration++ }
+      ? startLabelExitMonitor(monitorVideo, monitorGuide, active, () => appliedMode === modeEpoch.current && scanModeRef.current === 'parts' && !armed && !focusBusy.current && appliedReset === resetEpoch.current, () => {
+          armed = true; emptyFrames = 0; pendingKey = ''; exitGeneration++
         }) : () => undefined
     try {
     while (active()) {
@@ -800,6 +792,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         if (appliedMode !== modeEpoch.current) {
           appliedMode = modeEpoch.current
           pendingKey = ''; emptyFrames = 0
+          plasticPrevious = ''; plasticEmpty = 0; plasticPass = 0; plasticFrameTime = -1
           // Mode changes must not unlock the last accepted parts label.
         }
         if (focusBusy.current) continue
@@ -816,8 +809,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
             void loadScannerWorker(getWorker, releaseWorker).then((next: Worker) => {
               if (!active()) { releaseWorker(next); return }
               workerRef.current = next
-              if (scanModeRef.current === 'plastic') setStatus('เล็งฉลากทั้งใบ แล้วกดตรวจจับ')
-              else setStatus('เล็งฉลากให้อยู่ในกรอบ')
+              setStatus('เล็งฉลากให้อยู่ในกรอบ')
             }, (error: unknown) => {
               if (!active()) return
               console.warn('[SCANEX] OCR startup failed', error)
@@ -832,32 +824,63 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
           appliedReset = resetEpoch.current
           pendingKey = ''; emptyFrames = 0; exitGeneration++
           // Explicit operator request: re-arm once, then resume normal duplicate lock.
-          if (scanModeRef.current === 'plastic') { plasticArmed = true; plasticPrevious = ''; plasticLastAt = 0; plasticGeneration++ }
+          if (scanModeRef.current === 'plastic') { plasticArmed = true; plasticPrevious = ''; plasticEmpty = 0; plasticPass = 0; plasticFrameTime = -1 }
             else { armed = true; lastSeenAt = 0 }
         }
-          if (scanModeRef.current === 'plastic') {
-            const mode = modeEpoch.current, reset = resetEpoch.current, generation = plasticGeneration
-            const scanRoute = routeRef.current
-            const currentPlastic = () => active() && scanModeRef.current === 'plastic' && modeEpoch.current === mode && resetEpoch.current === reset && plasticGeneration === generation && routeRef.current === scanRoute && bangkokDate() === tripDate
-            if (!currentPlastic() || !scanRoute) continue
+        if (scanModeRef.current === 'plastic') {
+          const mode = modeEpoch.current, reset = resetEpoch.current
+          const scanRoute = routeRef.current
+          const currentPlastic = () => active() && scanModeRef.current === 'plastic' && modeEpoch.current === mode && resetEpoch.current === reset && routeRef.current === scanRoute && bangkokDate() === tripDate
+          if (!scanRoute || !currentPlastic() || video.currentTime === plasticFrameTime) continue
+          plasticFrameTime = video.currentTime
+          try {
+            const labels = findPhotoLabels(cropLabel(video, guide))
+            plasticEmpty = plasticLabelExitFrames(plasticEmpty, labels.length > 0)
+            if (!labels.length) {
+              plasticPrevious = ''; plasticPass = 0
+              if (plasticEmpty >= 3) plasticArmed = true
+              setStatus(plasticArmed ? 'เล็งฉลากให้อยู่ในกรอบ' : 'เลื่อนไปฉลากถัดไป')
+              continue
+            }
+            // One OCR invocation per fresh frame. Try raw crops first, then contrast
+            // variants on later frames, without blocking on multiple OCR calls.
+            const choices = labels.length * plasticDealerBounds.length
+            const index = plasticPass % (choices * 2)
+            const slot = index % choices
+            const label = labels[slot % labels.length]
+            const bounds = plasticDealerBounds[Math.floor(slot / labels.length)]
+            const raw = stickerRegion(label, bounds, 348)
+            const image = index >= choices ? contrastVariant(raw) ?? raw : raw
             setStatus(plasticArmed ? 'กำลังอ่าน…' : 'เลื่อนไปฉลากถัดไป')
-            try {
-              const result = await readPlasticOnSharedPath(worker, video, guide, currentPlastic)
-              if (!currentPlastic()) continue
-              if (!result) { plasticPrevious = ''; continue }
-              const code = result.dealerCode
-              if (code === plasticLast && (!plasticArmed || Date.now() - plasticLastAt < sameLabelHoldMs)) {
-                plasticPrevious = ''; if (!plasticArmed) plasticLastAt = Date.now(); continue
-              }
-              if (result.confidence < 90 && plasticPrevious !== code) { plasticPrevious = code; continue }
-              plasticPrevious = ''
-              const row: TestRow = { id: crypto.randomUUID(), dealerCode: code, partNo: 'PLASTIC-CASE', scannedAt: new Date().toISOString(), synced: false, route: scanRoute }
-              try { saveRows([...rowsRef.current, row]) } catch { setStatus('บันทึกในเครื่องไม่ได้'); signal('err'); continue }
-              plasticArmed = false; plasticLast = code; plasticLastAt = Date.now()
-              signal('ok'); setStatus(`บันทึกแล้ว: ${code} +1`)
-            } catch { if (currentPlastic()) { plasticPrevious = ''; setStatus('เล็งฉลากให้อยู่ในกรอบ') } }
-            continue
+            const { data } = await worker.recognize(image)
+            if (!currentPlastic()) continue
+            const code = parsePlasticDealer(data.text)
+            if (!code || !Number.isFinite(data.confidence) || data.confidence < ocrRetryThreshold) {
+              plasticPrevious = ''; plasticPass = (index + 1) % (choices * 2)
+              continue
+            }
+            // Keep the successful crop for confirmation, but reset after saving.
+            plasticPass = index
+            if (!plasticArmed && code === plasticLast) { plasticPrevious = ''; continue }
+            if ((!plasticArmed || data.confidence < 90) && plasticPrevious !== code) {
+              plasticPrevious = code
+              setStatus('กำลังยืนยัน…')
+              continue
+            }
+            plasticPrevious = ''
+            const row: TestRow = { id: crypto.randomUUID(), dealerCode: code, partNo: 'PLASTIC-CASE', scannedAt: new Date().toISOString(), synced: false, route: scanRoute }
+            try { saveRows([...rowsRef.current, row]) } catch { setStatus('บันทึกในเครื่องไม่ได้'); signal('err'); continue }
+            plasticArmed = false; plasticLast = code; plasticEmpty = 0; plasticPass = 0
+            setPlasticReceipt({ id: row.id, dealerCode: row.dealerCode, partNo: row.partNo })
+            signal('ok'); setStatus('เลื่อนไปฉลากถัดไป')
+          } catch {
+            if (currentPlastic()) {
+              plasticPrevious = ''; plasticEmpty = 0
+              setStatus('เล็งฉลากให้อยู่ในกรอบ')
+            }
           }
+          continue
+        }
         const capturedReset = resetEpoch.current
         const capturedGeneration = exitGeneration
         const capturedMode = modeEpoch.current
@@ -1177,7 +1200,9 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
               <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
               <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ซ้ำ?' : flash === 'err' ? '✕' : '✓'}</div>
             </div>
-            {(scanning || status) && <p className="scanex-load__status" role="status" aria-live="polite">{status}</p>}
+            {(scanning || status) && <p className="scanex-load__status" role="status" aria-live="polite">{scanning && scanMode === 'plastic' && plasticReceipt
+              ? <strong>บันทึกแล้ว {plasticReceipt.dealerCode} | {plasticReceipt.partNo} · +1 ลัง</strong>
+              : status}</p>}
 
 
             {repeat && <div role="alertdialog" aria-labelledby="scanex-repeat" className="scanex-load__repeat">

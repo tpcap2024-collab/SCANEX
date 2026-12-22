@@ -832,7 +832,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
             const result = await readPlasticDealer(worker, video, guide, { active: currentPlastic, locateLabels: findPhotoLabels })
             if (!currentPlastic()) continue
             if (!result) { request.previous = ''; continue }
-            if (request.previous !== result.dealerCode) { request.previous = result.dealerCode; continue }
+            if (result.confidence < 90 && request.previous !== result.dealerCode) { request.previous = result.dealerCode; continue }
             const row: TestRow = { id: crypto.randomUUID(), dealerCode: result.dealerCode, partNo: 'PLASTIC-CASE', scannedAt: new Date().toISOString(), synced: false, route: request.route }
             cancelPlastic()
             try { saveRows([...rowsRef.current, row]) } catch { setStatus('บันทึกในเครื่องไม่ได้'); signal('err'); continue }

@@ -1,4 +1,3 @@
-import { loadScannerWorker } from './ocrStartup'
 import ScanModeSelector, { type ScanMode } from './ScanModeSelector'
 import { apiBase } from '../session'
 import { useEffect, useRef, useState } from 'react'
@@ -58,6 +57,25 @@ function addDays(day: string, days: number) {
   return d.toISOString().slice(0, 10)
 }
 const backButtonStyle = { minHeight: 44, minWidth: 64, paddingInline: 14, borderRadius: 10, border: '1px solid #bae6fd', background: '#e0f2fe', color: '#0f172a', fontWeight: 800, flexShrink: 0 } as const
+// Bound the wait without attaching a late worker to an expired camera session.
+function loadScannerWorker<T>(create: () => Promise<T>, release: (worker: T) => void, timeoutMs = 25000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    let timedOut = false
+    const timer = globalThis.setTimeout(() => {
+      timedOut = true
+      reject(new Error('ocr-startup-timeout'))
+    }, timeoutMs)
+    void Promise.resolve().then(create).then(worker => {
+      globalThis.clearTimeout(timer)
+      if (timedOut) release(worker)
+      else resolve(worker)
+    }, error => {
+      globalThis.clearTimeout(timer)
+      reject(error)
+    })
+  })
+}
+
 export default function DeliveryScanner({ route, token, onBack, onSessionExpired }: { route: string; token: string; onBack: () => void; onSessionExpired: () => void }) {
   const today = bangkokDate()
   const minDate = addDays(today, -2)
@@ -334,11 +352,11 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
           if (!starting) {
             starting = true
             setStatus('กำลังโหลดตัวอ่าน…')
-            void loadScannerWorker(createOcrWorker, releaseWorker).then(next => {
+            void loadScannerWorker(createOcrWorker, releaseWorker).then((next: Worker) => {
               if (!active()) { releaseWorker(next); return }
               workerRef.current = next
               if (scanModeRef.current === 'parts') setStatus('เล็งฉลากให้อยู่ในกรอบ')
-            }, error => {
+            }, (error: unknown) => {
               if (!active()) return
               console.warn('[SCANEX] OCR startup failed', error)
               startupError = error instanceof Error && error.message === 'ocr-startup-timeout'

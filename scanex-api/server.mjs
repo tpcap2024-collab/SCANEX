@@ -56,12 +56,12 @@ function gasError(data) {
   const step = typeof data?.step === 'string' && /^[a-z_]{1,20}$/.test(data.step) ? `:${data.step}` : ''
   return new Error(code + step)
 }
-async function readBody(req) {
+async function readBody(req, limit = 65536) {
   let size = 0
   const chunks = []
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length
-    if (size > 65536) { req.resume(); return { tooLarge: true } }
+    if (size > limit) { req.resume(); return { tooLarge: true } }
     chunks.push(chunk)
   }
   try { return { body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') } } catch { return { invalid: true } }
@@ -118,7 +118,7 @@ function deliveryReply(data) {
     dealers, completed: data?.completed === true, awarded: data?.awarded === true,
   }
 }
-const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync', '/api/delivery-finish', '/api/delivery-tracking'])
+const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync', '/api/delivery-finish', '/api/delivery-tracking', '/api/quest-photo'])
 let active = 0
 createServer(async (req, res) => {
   const send = (status, data) => {
@@ -141,7 +141,8 @@ createServer(async (req, res) => {
   if (active >= 5) return send(503, { error: 'busy_retry' })
   active++
   try {
-    const { body, tooLarge, invalid } = await readBody(req)
+    // V26.0: only the quest photo route accepts a larger body (one JPEG).
+    const { body, tooLarge, invalid } = await readBody(req, req.url === '/api/quest-photo' ? 900000 : 65536)
     if (tooLarge) return send(413, { error: 'body_too_large' })
     if (invalid) return send(400, { error: 'invalid_json' })
     if (req.url === '/api/login') {
@@ -248,6 +249,28 @@ createServer(async (req, res) => {
       const data=await callGas({action:'delivery_finish',employeeId:session.sub,...p})
       if(data?.ok!==true) return send(data?.error==='user_inactive'?401:data?.error==='trip_changed'?409:503,{error:data?.error??'unknown'})
       return send(200,{ok:true,...deliveryReply(data)})
+    }
+    // V26.0 quest photo: one JPEG, stored by Apps Script in Google Drive; points are decided there.
+    if (req.url === '/api/quest-photo') {
+      const p = tripParams(body)
+      if (!p || !deliveryDateOk(p.date)) return send(400, { error: 'invalid_trip' })
+      const { photoId, quest, dealerCode, checkinId, takenAt, lat, lng, accuracy, image } = body ?? {}
+      if (typeof photoId !== 'string' || !uuidPattern.test(photoId) || quest !== 'arrival' ||
+          typeof dealerCode !== 'string' || !dealerPattern.test(dealerCode) || typeof checkinId !== 'string' || !uuidPattern.test(checkinId) ||
+          !isoOk(takenAt) || !optNum(lat, 90) || !optNum(lng, 180) || !optNum(accuracy, 100000) ||
+          typeof image !== 'string' || image.length < 1000 || image.length > 800000 || !image.startsWith('/9j/') || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) return send(400, { error: 'invalid_photo' })
+      const data = await callGas({ action: 'quest_photo', employeeId: session.sub, ...p, photoId, quest, dealerCode, checkinId, takenAt,
+        lat: lat ?? null, lng: lng ?? null, accuracy: accuracy ?? null, image })
+      if (data?.ok !== true) {
+        const code = data?.error
+        if (code === 'user_inactive') return send(401, { error: code })
+        if (code === 'invalid_photo' || code === 'invalid_trip') return send(400, { error: code })
+        if (code === 'not_allowed') return send(403, { error: code })
+        if (code === 'checkin_pending' || code === 'not_confirmed') return send(409, { error: code })
+        if (code === 'busy_retry') return send(503, { error: code })
+        throw gasError(data)
+      }
+      return send(200, { ok: true, photoId, points: Number.isInteger(data.points) && data.points >= 0 ? data.points : 0 })
     }
     // V25.0 read-only tracking for one trip.
     if (req.url === '/api/delivery-tracking') {

@@ -50,13 +50,12 @@ function StatusMark({ done }: { done: boolean }) {
       style={{ display: 'block', width: 'min(5.5rem, 62%)', height: 'auto', maxHeight: '85%', aspectRatio: '1', objectFit: 'contain' }} />
   </span>
 }
-const backButtonStyle = { minHeight: 44, minWidth: 64, paddingInline: 14, borderRadius: 10, border: '1px solid #bae6fd', background: '#e0f2fe', color: '#0f172a', fontWeight: 800, flexShrink: 0 } as const
 function PointsHistory({ points, error, onBack, theme }: { theme: Theme; points: Points | null; error: string; onBack: () => void }) {
   const time = (value: string) => Date.parse(value) || 0
   const recent = [...(points?.recent ?? [])].sort((a, b) => time(b.awardedAt) - time(a.awardedAt) || b.tripKey.localeCompare(a.tripKey))
   return <main className="scanex-home" data-scanex-theme={theme} lang="th">
     <header className="scanex-user" style={{ flexWrap: 'wrap', justifyContent: 'flex-start', gap: 12 }}>
-      <button type="button" className="scanex-ghost" style={backButtonStyle} autoFocus onClick={onBack}>กลับ</button>
+      <button data-scanex-back="true" aria-label="กลับ" type="button" className="scanex-ghost scanex-back-icon" autoFocus onClick={onBack}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></button>
       <h1 style={{ margin: 0, fontSize: '1.2rem' }}>ประวัติสะสมแต้ม</h1>
     </header>
     <section className="scanex-points" aria-live="polite">
@@ -149,7 +148,7 @@ function PasswordSettings({ session, onBack, onExpired, theme, onThemeChange }: 
   const inputStyle = { display: 'block', width: '100%', boxSizing: 'border-box', minHeight: 44, marginTop: 4, padding: '8px 10px', fontSize: '1rem', color: 'var(--scanex-field-text, #f3f7ff)', background: 'var(--scanex-field-bg, #0b1526)', border: '1px solid var(--scanex-field-border, #6b819d)', borderRadius: 8 } as const
   return <main className="scanex-home" data-scanex-theme={theme} lang="th">
     <header className="scanex-user" style={{ justifyContent: 'flex-start', gap: 12 }}>
-      <button type="button" className="scanex-ghost" style={backButtonStyle} disabled={busy} onClick={onBack}>กลับ</button>
+      <button data-scanex-back="true" aria-label="กลับ" type="button" className="scanex-ghost scanex-back-icon" disabled={busy} onClick={onBack}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></button>
       <h1 style={{ margin: 0, fontSize: '1.2rem' }}>ตั้งค่า</h1>
     </header>
     <fieldset className="scanex-theme-picker">
@@ -317,6 +316,11 @@ function App() {
   // V24.7: arm history only during a real user interaction.
   const backGuardView = useRef(view)
   backGuardView.current = view
+  const goHomeRef = useRef(() => {})
+  goHomeRef.current = () => {
+    if ((view === 'load' || view === 'deliver') && route && session) expireHome(homeKey(session.employeeId, 'done', route, bangkokDate()))
+    setView('home')
+  }
   useEffect(() => {
     const key = '__scanexBackGuardV247'
     let armed = false
@@ -343,8 +347,11 @@ function App() {
           window.history.back()
           return
         }
-      } else if (current === 'route' || current === 'list' || current === 'tracking') {
-        setView('home')
+      } else {
+        // V25.1: Android Back = the page's own Back button (same camera/sync cleanup).
+        const button = [...document.querySelectorAll<HTMLButtonElement>('[data-scanex-back="true"]')].find(b => b.offsetParent !== null)
+        if (button) { if (!button.disabled) button.click() }
+        else if (current !== 'home') goHomeRef.current()
       }
       arm()
     }

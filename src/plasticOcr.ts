@@ -1,98 +1,92 @@
-/** Plastic crate OCR. Aim the guide at the large Dealer Code on one line. */
+/** Whole-label preview: align a single complete dealer sticker in a 3:1 guide. */
 export type PlasticDealerReading = { dealerCode: string; confidence: number }
-
-type PlasticWorker = {
-  recognize(image: HTMLCanvasElement): Promise<{ data: { text: string; confidence: number } }>
-}
-
-type PlasticReadOptions = {
-  active?: () => boolean
-  allowedDealers?: ReadonlySet<string>
-}
-
+type PlasticWorker = { recognize(image: HTMLCanvasElement): Promise<{ data: { text: string; confidence: number } }> }
+type PlasticReadOptions = { active?: () => boolean; allowedDealers?: ReadonlySet<string> }
 const minConfidence = 75
+const pad = 16
+const primary = [.385, .24, .735, .565] as const
+const higher = [.38, .23, .735, .55] as const
 
 export function parsePlasticDealer(text: string): string | null {
   const line = text.normalize('NFKC').trim().toUpperCase().replace(/[ \t]/g, '')
   return /^[0-9]{5}[A-Z]$/.test(line) ? line : null
 }
 
-function dealerCrop(video: HTMLVideoElement, guide: HTMLElement) {
+function region(video: HTMLVideoElement, guide: HTMLElement) {
   if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null
   const v = video.getBoundingClientRect(), g = guide.getBoundingClientRect()
-  if (!v.width || !v.height) return null
-  // The camera preview is centered and uses object-fit: cover, as in V22.7.
+  if (v.width <= 0 || v.height <= 0 || g.width <= 0 || g.height <= 0) return null
   const scale = Math.max(v.width / video.videoWidth, v.height / video.videoHeight)
-  const dx = (video.videoWidth * scale - v.width) / 2
-  const dy = (video.videoHeight * scale - v.height) / 2
-  const x = (g.left - v.left + dx) / scale
-  const y = (g.top - v.top + dy) / scale
+  const x = (g.left - v.left + (video.videoWidth * scale - v.width) / 2) / scale
+  const y = (g.top - v.top + (video.videoHeight * scale - v.height) / 2) / scale
   const w = g.width / scale, h = g.height / scale
-  if (![x, y, w, h].every(Number.isFinite) || w < 60 || h < 18 ||
+  if (![x,y,w,h].every(Number.isFinite) || x < 0 || y < 0 || w < 100 || h < 30 ||
       g.left < v.left || g.top < v.top || g.right > v.right || g.bottom > v.bottom ||
-      x < 0 || y < 0 || x + w > video.videoWidth + .01 || y + h > video.videoHeight + .01) return null
-  const resize = Math.max(.25, Math.min(2, 640 / w, 220 / h))
-  const padding = 16
+      x + w > video.videoWidth + .01 || y + h > video.videoHeight + .01) return null
   const canvas = document.createElement('canvas')
-  canvas.width = Math.round(w * resize) + 2 * padding
-  canvas.height = Math.round(h * resize) + 2 * padding
+  const ratio = Math.min(1, 1080 / w)
+  canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio)
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  ctx.drawImage(video, x, y, w, h, 0, 0, canvas.width, canvas.height)
+  return canvas
+}
+
+function dealerStrip(label: HTMLCanvasElement, [l,t,r,b]: readonly [number,number,number,number]) {
+  const x = Math.round(l * label.width), y = Math.round(t * label.height)
+  const w = Math.round(r * label.width) - x, h = Math.round(b * label.height) - y
+  const scale = Math.min(3, Math.max(1, 336 / w))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(w * scale) + pad * 2; canvas.height = Math.round(h * scale) + pad * 2
   const ctx = canvas.getContext('2d')
   if (!ctx) return null
   ctx.fillStyle = '#fff'
   ctx.fillRect(0, 0, canvas.width, canvas.height)
-  ctx.drawImage(video, x, y, w, h, padding, padding, canvas.width - 2 * padding, canvas.height - 2 * padding)
-  return { canvas, ctx, padding }
+  ctx.drawImage(label, x, y, w, h, pad, pad, canvas.width - 2 * pad, canvas.height - 2 * pad)
+  return { canvas, ctx }
 }
 
-function enhance({ canvas, ctx, padding }: NonNullable<ReturnType<typeof dealerCrop>>) {
-  const width = canvas.width - 2 * padding, height = canvas.height - 2 * padding
-  const pixels = ctx.getImageData(padding, padding, width, height)
-  const data = pixels.data, histogram = new Uint32Array(256)
-  for (let i = 0; i < data.length; i += 4) {
-    const value = (77 * data[i] + 150 * data[i + 1] + 29 * data[i + 2]) >> 8
-    data[i] = value
-    histogram[value]++
+function contrast({ canvas, ctx }: NonNullable<ReturnType<typeof dealerStrip>>) {
+  const w = canvas.width - 2 * pad, h = canvas.height - 2 * pad
+  const image = ctx.getImageData(pad, pad, w, h), pixels = image.data
+  const bins = new Uint32Array(256)
+  for (let i = 0; i < pixels.length; i += 4) {
+    const gray = (77 * pixels[i] + 150 * pixels[i + 1] + 29 * pixels[i + 2]) >> 8
+    pixels[i] = gray; bins[gray]++
   }
-  const percentile = (fraction: number) => {
-    const target = Math.ceil(width * height * fraction)
+  const percentile = (p: number) => {
     let count = 0
-    for (let i = 0; i < histogram.length; i++) {
-      count += histogram[i]
-      if (count >= target) return i
-    }
+    for (let i = 0; i < bins.length; i++) { count += bins[i]; if (count >= w * h * p) return i }
     return 255
   }
   const low = percentile(.03), high = percentile(.97)
   if (high - low < 18) return false
   const gain = Math.min(4, 255 / (high - low))
-  for (let i = 0; i < data.length; i += 4) {
-    data[i] = data[i + 1] = data[i + 2] = Math.round(255 - (high - data[i]) * gain)
+  for (let i = 0; i < pixels.length; i += 4) {
+    pixels[i] = pixels[i + 1] = pixels[i + 2] = Math.round(255 - (high - pixels[i]) * gain)
   }
-  ctx.putImageData(pixels, padding, padding)
+  ctx.putImageData(image, pad, pad)
   return true
 }
 
-/** Use the existing SINGLE_LINE worker, one call at a time. Does not change its
- * parameters, count crates or save data. Caller owns mode/duplicate checks. */
-export async function readPlasticDealer(
-  worker: PlasticWorker, video: HTMLVideoElement, guide: HTMLElement,
-  { active = () => true, allowedDealers }: PlasticReadOptions = {},
-): Promise<PlasticDealerReading | null> {
+/** The existing single-line worker remains unchanged. No counting or writes. */
+export async function readPlasticDealer(worker: PlasticWorker, video: HTMLVideoElement, guide: HTMLElement,
+  { active = () => true, allowedDealers }: PlasticReadOptions = {}): Promise<PlasticDealerReading | null> {
   if (!active()) return null
-  const region = dealerCrop(video, guide)
-  if (!region) return null
-  const permitted = (code: string | null): code is string =>
-    code !== null && (!allowedDealers || allowedDealers.has(code))
-  const { data: first } = await worker.recognize(region.canvas)
-  if (!active()) return null
-  const original = parsePlasticDealer(first.text)
-  if (permitted(original) && first.confidence >= minConfidence) {
-    return { dealerCode: original, confidence: first.confidence }
+  const label = region(video, guide)
+  if (!label) return null
+  let seen: string | null = null
+  for (let pass = 0; pass < 3; pass++) {
+    if (!active()) return null
+    const strip = dealerStrip(label, pass === 1 ? higher : primary)
+    if (!strip || (pass === 2 && !contrast(strip))) continue
+    const { data } = await worker.recognize(strip.canvas)
+    if (!active()) return null
+    const dealerCode = parsePlasticDealer(data.text)
+    if (!dealerCode || (allowedDealers && !allowedDealers.has(dealerCode))) continue
+    if (seen && seen !== dealerCode) return null
+    seen = dealerCode
+    if (Number.isFinite(data.confidence) && data.confidence >= minConfidence) return { dealerCode, confidence: data.confidence }
   }
-  if (!enhance(region)) return null
-  const { data: retry } = await worker.recognize(region.canvas)
-  if (!active()) return null
-  const alternative = parsePlasticDealer(retry.text)
-  if (!permitted(alternative) || (original && original !== alternative) || retry.confidence < minConfidence) return null
-  return { dealerCode: alternative, confidence: retry.confidence }
+  return null
 }

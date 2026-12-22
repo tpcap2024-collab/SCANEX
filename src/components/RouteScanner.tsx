@@ -18,7 +18,6 @@ export function parseRouteQr(text: string) {
 type QrDetector = { detect(source: CanvasImageSource): Promise<{ rawValue: string }[]> }
 type QrDetectorClass = { new (options: { formats: string[] }): QrDetector; getSupportedFormats?: () => Promise<string[]> }
 
-const backButtonStyle = { minHeight: 44, minWidth: 64, paddingInline: 14, borderRadius: 10, border: '1px solid #bae6fd', background: '#e0f2fe', color: '#0f172a', fontWeight: 800, flexShrink: 0 } as const
 export default function RouteScanner({ onFound, onCancel }: { onFound: (route: string) => void; onCancel: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const onFoundRef = useRef(onFound)
@@ -114,7 +113,7 @@ export default function RouteScanner({ onFound, onCancel }: { onFound: (route: s
   return (
     <main className="scanex-loading" lang="th">
       <header style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', width: '100%' }}>
-        <button type="button" style={backButtonStyle} onClick={onCancel}>ยกเลิก</button>
+        <button data-scanex-back="true" aria-label="กลับ" className="scanex-back-icon" type="button" onClick={onCancel}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></button>
         <h1 style={{ margin: 0, minWidth: 0 }}>สแกน QR Route</h1>
       </header>
       <div className="scanex-loading__stage">

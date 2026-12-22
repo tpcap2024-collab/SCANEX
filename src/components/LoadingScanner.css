@@ -94,3 +94,40 @@
 .scanex-work-theme[data-scanex-theme="dark"] .scanex-loading-work .scanex-group li {background:transparent;color:#eaf2ff;}
 .scanex-work-theme[data-scanex-theme="dark"] .scanex-loading-work .scanex-dg__part {color:#eaf2ff;}
 .scanex-work-theme[data-scanex-theme="light"] .scanex-loading-work .scanex-load__sum .is-wait b {color:#854d0e;}
+
+/* V24.4: camera mode controls, scoped to the two item-scanning views. */
+.scanex-camera-mode { container-type: inline-size; min-width: 0; }
+.scanex-camera-mode[hidden] { display: none; }
+.scanex-camera-mode .scanex-camera-mode__stage {
+  /* 90% guide width / 2, plus room below its centered bottom edge. */
+  min-height: 264px;
+  min-height: calc(45cqw + 142px);
+  isolation: isolate;
+}
+.scanex-camera-mode__overlay {
+  position: absolute; z-index: 2; inset-inline: 8px; bottom: 8px;
+  pointer-events: none;
+}
+.scanex-camera-mode__overlay .scanex-mode-selector__options {
+  grid-template-columns: repeat(2, minmax(0, clamp(88px, 30%, 144px)));
+  justify-content: space-between;
+}
+.scanex-loading .scanex-camera-mode__overlay .scanex-mode-selector__button {
+  pointer-events: auto; height: 58px; min-height: 58px; padding: 3px 4px;
+  gap: 2px; border-color: #94a3b8; border-radius: 12px;
+  background: rgba(5, 13, 25, .82); color: #fff;
+  font-size: 12px; font-weight: 800; line-height: 1.2;
+  touch-action: manipulation;
+}
+.scanex-loading .scanex-camera-mode__overlay .scanex-mode-selector__button img {
+  width: 84%; height: 30px; object-fit: contain;
+}
+.scanex-loading .scanex-camera-mode__overlay .scanex-mode-selector__button[aria-pressed='true'] {
+  border-color: #67e8f9; background: rgba(8, 39, 60, .94);
+  box-shadow: 0 0 0 1px #22d3ee55, 0 0 9px #22d3ee50;
+}
+.scanex-loading .scanex-camera-mode__overlay .scanex-mode-selector__button[aria-pressed='true']::after {
+  top: 7px; right: 5px; border-color: #67e8f9;
+}
+.scanex-camera-mode__overlay .scanex-mode-selector__note,
+.scanex-camera-mode__idle--no-note .scanex-mode-selector__note { display: none; }

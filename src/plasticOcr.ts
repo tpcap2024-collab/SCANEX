@@ -8,8 +8,20 @@ const primary = [.385, .24, .735, .565] as const
 const higher = [.34, .25, .80, .64] as const
 
 export function parsePlasticDealer(text: string): string | null {
-  const line = text.normalize('NFKC').trim().toUpperCase().replace(/[ \t]/g, '')
-  return /^[0-9]{5}[A-Z]$/.test(line) ? line : null
+  const normalized = text.normalize('NFKC').toUpperCase()
+  const codes = new Set<string>()
+  for (const line of normalized.split(/\r?\n/)) {
+    // Do not read the Sticker No. field, even if OCR splits the number with spaces.
+    const field = line.split(/\b(?:STICKER|STK)\s*(?:NO\.?|#)?\s*[:.-]?/)[0]
+    const pattern = /(^|[^A-Z0-9])([0-9](?:[ \t]*[0-9]){4}[ \t]*[A-Z])(?![A-Z0-9]|[ \t]+\d{2}[ \t]*[A-Z][ \t]*\d)/g
+    for (const match of field.matchAll(pattern)) codes.add(match[2].replace(/[ \t]/g, ''))
+  }
+  return codes.size === 1 ? [...codes][0] : null
+}
+
+// A failed OCR is not evidence that a label left the guide.
+export function plasticLabelExitFrames(previous: number, labelVisible: boolean): number {
+  return labelVisible ? 0 : Math.min(3, previous + 1)
 }
 
 function region(video: HTMLVideoElement, guide: HTMLElement, margin = 0) {
@@ -154,6 +166,6 @@ export async function readPlasticDealer(worker: PlasticWorker, video: HTMLVideoE
 }
 // V24.1: positions on the straightened whole plastic label, used by shared parts OCR.
 export const plasticDealerBounds = [
-  [.36, .29, .76, .56],
-  [.33, .25, .80, .61],
+  [.36, .34, .76, .56],
+  [.33, .29, .80, .61],
 ] as const

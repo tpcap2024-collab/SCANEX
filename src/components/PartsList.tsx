@@ -12,7 +12,6 @@ function localPending(route: string, date: string) {
     return Array.isArray(rows) ? rows.filter(row => row && row.synced === false && row.route === route && typeof row.scannedAt === 'string' && bangkokDate(row.scannedAt) === date).length : 0
   } catch { return 0 }
 }
-const backButtonStyle = { minHeight: 44, minWidth: 64, paddingInline: 14, borderRadius: 10, border: '1px solid #bae6fd', background: '#e0f2fe', color: '#0f172a', fontWeight: 800, flexShrink: 0 } as const
 export default function PartsList({ route, token, onBack, onSessionExpired }: { route: string; token: string; onBack: () => void; onSessionExpired: () => void }) {
   const today = bangkokDate()
   const [date, setDate] = useState(today)
@@ -50,7 +49,7 @@ export default function PartsList({ route, token, onBack, onSessionExpired }: { 
     <main className="scanex-loading scanex-load scanex-parts-list" lang="th">
       <div className="scanex-load__top">
         <header className="scanex-load__bar">
-          <button type="button" className="scanex-load__back" style={backButtonStyle} onClick={onBack}>กลับ</button>
+          <button data-scanex-back="true" aria-label="กลับ" type="button" className="scanex-load__back scanex-back-icon" onClick={onBack}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></button>
           <h1>รายการอะไหล่</h1>
           <span className="scanex-chip scanex-pl__route">{route}</span>
         </header>

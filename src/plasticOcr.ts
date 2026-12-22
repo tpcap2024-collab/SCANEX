@@ -1,7 +1,8 @@
 /** Whole-label preview: align a single complete dealer sticker in the guide. */
 export type PlasticDealerReading = { dealerCode: string; confidence: number }
 type PlasticWorker = { recognize(image: HTMLCanvasElement): Promise<{ data: { text: string; confidence: number } }> }
-type PlasticReadOptions = { active?: () => boolean; allowedDealers?: ReadonlySet<string>; locateLabels?: (frame: HTMLCanvasElement) => HTMLCanvasElement[] }
+export type PlasticDebug = { stage: string; labelFound: boolean; size: string; crop: string; raw: string; confidence: number | null; dealer: string; ms: number; pass: number }
+type PlasticReadOptions = { active?: () => boolean; onDebug?: (debug: PlasticDebug) => void; allowedDealers?: ReadonlySet<string>; locateLabels?: (frame: HTMLCanvasElement) => HTMLCanvasElement[] }
 const minConfidence = 75
 const pad = 16
 const primary = [.385, .24, .735, .565] as const
@@ -71,24 +72,36 @@ function contrast({ canvas, ctx }: NonNullable<ReturnType<typeof dealerStrip>>) 
 
 /** The existing single-line worker remains unchanged. No counting or writes. */
 export async function readPlasticDealer(worker: PlasticWorker, video: HTMLVideoElement, guide: HTMLElement,
-  { active = () => true, allowedDealers, locateLabels }: PlasticReadOptions = {}): Promise<PlasticDealerReading | null> {
+  { active = () => true, allowedDealers, locateLabels, onDebug }: PlasticReadOptions = {}): Promise<PlasticDealerReading | null> {
+  const start = performance.now()
+  let debug: PlasticDebug = { stage: 'capture', labelFound: false, size: '', crop: '', raw: '', confidence: null, dealer: '', ms: 0, pass: 0 }
+  const report = (patch: Partial<PlasticDebug>) => {
+    debug = { ...debug, ...patch, ms: Math.round(performance.now() - start) }
+    if (active() && onDebug) onDebug(debug)
+  }
   if (!active()) return null
   const frame = region(video, guide)
-  if (!frame) return null
+  if (!frame) { report({ stage: 'invalid guide / camera frame' }); return null }
   const candidates = locateLabels ? locateLabels(frame) : []
   const label = candidates[0] ?? frame
+  report({ stage: 'label ready', labelFound: candidates.length > 0, size: `${label.width} x ${label.height}` })
   let seen: string | null = null
   for (let pass = 0; pass < 3; pass++) {
     if (!active()) return null
     const strip = dealerStrip(label, pass === 1 ? higher : primary)
     if (!strip || (pass === 2 && !contrast(strip))) continue
+    let crop = ''
+    if (onDebug) { try { crop = strip.canvas.toDataURL('image/jpeg', .82) } catch { /* preview optional */ } }
+    report({ stage: 'reading', crop, pass: pass + 1, raw: '', confidence: null, dealer: '' })
     const { data } = await worker.recognize(strip.canvas)
     if (!active()) return null
     const dealerCode = parsePlasticDealer(data.text)
+    report({ stage: 'OCR result', raw: data.text.slice(0, 160), confidence: data.confidence, dealer: dealerCode ?? '' })
     if (!dealerCode || (allowedDealers && !allowedDealers.has(dealerCode))) continue
-    if (seen && seen !== dealerCode) return null
+    if (seen && seen !== dealerCode) { report({ stage: 'conflicting codes' }); return null }
     seen = dealerCode
-    if (Number.isFinite(data.confidence) && data.confidence >= minConfidence) return { dealerCode, confidence: data.confidence }
+    if (Number.isFinite(data.confidence) && data.confidence >= minConfidence) { report({ stage: 'accepted frame' }); return { dealerCode, confidence: data.confidence } }
   }
+  report({ stage: 'no accepted code' })
   return null
 }

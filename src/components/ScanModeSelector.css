@@ -1,0 +1,17 @@
+.scanex-mode-selector { width: 100%; min-width: 0; }
+.scanex-mode-selector__options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.scanex-mode-selector .scanex-mode-selector__button {
+  box-sizing: border-box; position: relative; width: 100%; min-width: 0; min-height: 80px;
+  display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 3px;
+  border: 2px solid #94a3b8; border-radius: 12px; padding: 3px 6px;
+  background: #f8fafc; color: #0f172a; font-size: 14px; font-weight: 800; line-height: 1.2;
+}
+.scanex-mode-selector .scanex-mode-selector__button[aria-pressed='true'] { border-color: #0369a1; background: #e0f2fe; }
+.scanex-mode-selector .scanex-mode-selector__button[aria-pressed='true']::after {
+  content: ''; width: 8px; height: 4px; position: absolute; top: 9px; right: 8px;
+  border: solid #075985; border-width: 0 0 2px 2px; transform: rotate(-45deg);
+}
+.scanex-mode-selector .scanex-mode-selector__button:focus-visible { outline: 3px solid #38bdf8; outline-offset: 2px; }
+.scanex-mode-selector .scanex-mode-selector__button:disabled { opacity: .72; }
+.scanex-mode-selector .scanex-mode-selector__button img { width: 86%; height: 48px; object-fit: contain; object-position: center; border-radius: 4px; }
+.scanex-mode-selector__note { display: block; margin-top: 4px; color: #111827; background: #fef3c7; border-radius: 6px; padding: 3px 8px; }

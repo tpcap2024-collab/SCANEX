@@ -7,6 +7,8 @@ import './DeliveryScanner.css'
 import './DealerGroup.css'
 import './DeliveryHome.css'
 import DealerQrScanner from './DealerQrScanner'
+import QuestCamera from './QuestCamera'
+import { listPhotos, prunePhotos, putPhoto, questPoints, uploadPhoto, type QuestPhoto } from '../questPhoto'
 import { cameraError, cameraHeight, cameraWidth, createOcrWorker, startLabelExitMonitor, readFrame, releaseWorker, type Reading } from '../ocr'
 import { playSound, unlockSounds, type Sound } from '../sound'
 import { bangkokDate, thaiDate, thaiTime } from '../trip'
@@ -104,6 +106,11 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   const [torchOn, setTorchOn] = useState(false)
   // Shop confirmation: 'saving' while sending, 'done' when the sheet has every piece of this dealer.
   const [shopConfirm, setShopConfirm] = useState<'' | 'saving' | 'done'>('')
+  // V26.0 quest: arrival photo of the dealer entrance.
+  const [questOpen, setQuestOpen] = useState(false)
+  const [questPhotos, setQuestPhotos] = useState<QuestPhoto[]>([])
+  const [questMsg, setQuestMsg] = useState('')
+  const questBusy = useRef(false)
   // Refs read by the scan loop and the background sync.
   const infoRef = useRef(info); infoRef.current = info
   const queueRef = useRef(queue)
@@ -157,8 +164,9 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
       if (result.info) setInfo(result.info)
       else { setInfo(null); setError(deliveryErrors[result.error] ?? 'โหลดข้อมูลเที่ยวไม่สำเร็จ') }
       // Something from an earlier visit still waiting: send it now.
-      if (result.info) void syncNow()
+      if (result.info) void syncNow().then(() => syncQuest())
     })
+    void loadQuest()
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [date, reload])
@@ -168,6 +176,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     const q = queueRef.current
     const keep = { checkins: q.checkins.filter(c => !c.synced || c.date >= minDate), rows: q.rows.filter(r => (!r.synced && !r.rejected) || r.date >= minDate) }
     if (keep.checkins.length !== q.checkins.length || keep.rows.length !== q.rows.length) writeQueue(keep)
+    void prunePhotos(minDate).catch(() => undefined)
     const onHidden = () => { if (document.hidden) stopCamera() }
     document.addEventListener('visibilitychange', onHidden)
     return () => {
@@ -515,6 +524,60 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     setShopConfirm('done')
     playSound('ok')
   }
+  // ---- V26.0 quest photos ----
+  async function loadQuest() {
+    try { const list = await listPhotos(route, dateRef.current); if (aliveRef.current) setQuestPhotos(list) } catch { /* IndexedDB unavailable */ }
+  }
+  // Upload waiting photos of this trip. The check-in must reach the sheet first.
+  async function syncQuest() {
+    if (questBusy.current) return
+    questBusy.current = true
+    try {
+      const day = dateRef.current
+      for (const p of await listPhotos(route, day)) {
+        if (p.status !== 'pending' || !aliveRef.current) continue
+        if (!queueRef.current.checkins.some(c => c.id === p.checkinId && c.synced)) {
+          await syncNow()
+          if (!queueRef.current.checkins.some(c => c.id === p.checkinId && c.synced)) continue
+        }
+        const res = await uploadPhoto(token, p)
+        if (res.status === 401) { onSessionExpired(); return }
+        if (res.ok) {
+          await putPhoto({ ...p, status: 'sent', points: res.points, image: '' })
+          if (res.points > 0) { playSound('ok'); setQuestMsg(`ได้ +${res.points} แต้ม จากเควสถึงร้าน ${p.dealerCode}`) }
+          else setQuestMsg(`ส่งรูปร้าน ${p.dealerCode} แล้ว`)
+        } else if (res.status === 400 || res.status === 403) {
+          await putPhoto({ ...p, status: 'refused', reason: res.error, image: '' })
+          setQuestMsg('ระบบไม่รับรูปนี้ ถ่ายใหม่ได้')
+        } else if (res.status === 0) break
+      }
+    } catch { /* keep pending; retry later */ } finally {
+      questBusy.current = false
+      await loadQuest()
+    }
+  }
+  function openQuest() {
+    if (!hereRef.current) return
+    stopCamera()
+    setQuestMsg('')
+    setQuestOpen(true)
+  }
+  async function saveQuestPhoto(image: string) {
+    const h = hereRef.current
+    if (!h) { setQuestOpen(false); return }
+    const pos = await getPosition(8000)
+    const photo: QuestPhoto = {
+      id: crypto.randomUUID(), route, date: dateRef.current, dealerCode: h.dealerCode, quest: 'arrival', checkinId: h.checkinId,
+      takenAt: new Date().toISOString(), ...(pos.ok ? { lat: pos.lat, lng: pos.lng, accuracy: Math.round(pos.accuracy) } : {}),
+      image, status: 'pending', points: 0,
+    }
+    try { await putPhoto(photo) } catch { setQuestMsg('บันทึกรูปในเครื่องไม่ได้'); setQuestOpen(false); return }
+    setQuestOpen(false)
+    playSound('ok')
+    setQuestMsg('บันทึกรูปแล้ว กำลังส่ง…')
+    await loadQuest()
+    void syncQuest()
+  }
   function leaveDealer() {
     setSimilar(null)
     stopCamera()
@@ -522,7 +585,8 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     setHere(null)
     setMode('home')
     setStatus('')
-    void syncNow()
+    setQuestMsg('')
+    void syncNow().then(() => syncQuest())
   }
   // ---- View ----
   const { loaded, done } = counts(info, queue, date)
@@ -559,6 +623,9 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   if (mode === 'qr') {
     return <DealerQrScanner allowed={dealers.filter(d => d.need > 0).map(d => d.dealerCode)} onCancel={() => setMode('home')} onFound={onQrFound} />
   }
+  if (questOpen && mode === 'scan' && here) {
+    return <QuestCamera title={`เควสถึงร้าน ${here.dealerCode}`} hint="ถ่ายหน้าทางเข้าร้านให้เห็นป้ายร้าน" onCancel={() => setQuestOpen(false)} onCapture={saveQuestPhoto} />
+  }
   const flashStyle = flash === 'ok' ? { background: 'rgba(22,163,74,.55)', color: '#fff' }
     : flash === 'dup' ? { background: 'rgba(234,138,22,.55)', color: '#fff' }
       : flash === 'err' ? { background: 'rgba(220,38,38,.55)', color: '#fff' }
@@ -576,6 +643,19 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             <span className="scanex-chip">{methodText[here.method]} · {thaiTime(here.at)}</span>
           </header>
           {d?.name && <p className="scanex-deliver__name">{d.name}</p>}
+          {!scanning && (() => {
+            const shot = questPhotos.filter(p => p.dealerCode === here.dealerCode && p.quest === 'arrival' && p.status !== 'refused').sort((a, b) => b.takenAt.localeCompare(a.takenAt))[0]
+            const state = !shot ? 'todo' : shot.status === 'pending' ? 'pending' : shot.points > 0 ? 'won' : 'sent'
+            return <div className={`scanex-quest is-${state}`}>
+              <span className="scanex-quest__icon" aria-hidden="true">📍</span>
+              <span className="scanex-quest__copy">
+                <strong>เควสถึงร้าน <b>+{questPoints.arrival} แต้ม</b></strong>
+                <small>{state === 'todo' ? 'ถ่ายหน้าทางเข้าร้าน' : state === 'pending' ? '✓ ถ่ายแล้ว · รอส่งรูป' : state === 'won' ? `✓ ได้ +${shot?.points} แต้ม` : '✓ ส่งรูปแล้ว'}</small>
+              </span>
+              {state === 'todo' && <button type="button" className="scanex-quest__btn" disabled={correcting || finishing || shopConfirm === 'saving'} onClick={openQuest}>ถ่ายรูป</button>}
+            </div>
+          })()}
+          {questMsg && !scanning && <p className="scanex-quest__msg" role="status">{questMsg}</p>}
           <div className="scanex-camera-mode" hidden={!scanning}>
             <div className="scanex-loading__stage scanex-camera-mode__stage">
               <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />

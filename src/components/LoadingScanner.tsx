@@ -1,3 +1,4 @@
+import { loadScannerWorker } from './ocrStartup'
 import ScanModeSelector, { type ScanMode } from './ScanModeSelector'
 import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
@@ -680,11 +681,10 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     playSound(kind)
   }
   async function getWorker() {
-    if (workerRef.current) return workerRef.current
     const { createWorker, PSM } = await import('tesseract.js')
     const worker = await createWorker('eng')
-    await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE })
-    workerRef.current = worker
+    try { await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE }) }
+    catch (error) { releaseWorker(worker); throw error }
     return worker
   }
   // Read one straightened label two ways: fixed boxes, and boxes anchored on the printed Dealer box.
@@ -744,12 +744,9 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     let armed = true, emptyFrames = 0, lastKey = '', lastSeenAt = 0
     // A reading is saved only when two consecutive frames agree: a one-off OCR misread is not saved.
     let pendingKey = ''
-    setStatus('กำลังโหลดตัวอ่าน…')
-    let worker: Worker
-    try { worker = await getWorker() } catch {
-      if (active()) { setStatus('โหลดตัวอ่านไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วเปิดกล้องใหม่'); stopCamera() }
-      return
-    }
+    let starting = false
+    let startupError = ''
+    if (scanModeRef.current === 'parts') setStatus('เล็งฉลากให้อยู่ในกรอบ')
     let exitGeneration = 0
     let appliedMode = modeEpoch.current
     let appliedReset = resetEpoch.current
@@ -769,6 +766,30 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
           // Mode changes must not unlock the last accepted parts label.
         }
         if (scanModeRef.current !== 'parts' || focusBusy.current) continue
+        if (startupError) {
+          setStatus(startupError)
+          stopCamera()
+          return
+        }
+        const worker = workerRef.current
+        if (!worker) {
+          if (!starting) {
+            starting = true
+            setStatus('กำลังโหลดตัวอ่าน…')
+            void loadScannerWorker(getWorker, releaseWorker).then(next => {
+              if (!active()) { releaseWorker(next); return }
+              workerRef.current = next
+              if (scanModeRef.current === 'parts') setStatus('เล็งฉลากให้อยู่ในกรอบ')
+            }, error => {
+              if (!active()) return
+              console.warn('[SCANEX] OCR startup failed', error)
+              startupError = error instanceof Error && error.message === 'ocr-startup-timeout'
+                ? 'โหลดตัวอ่านเกิน 25 วินาที ตรวจเน็ตแล้วกดเริ่มสแกนใหม่'
+                : 'โหลดตัวอ่านไม่สำเร็จ ตรวจเน็ตแล้วกดเริ่มสแกนใหม่'
+            })
+          }
+          continue
+        }
         if (appliedReset !== resetEpoch.current) {
           appliedReset = resetEpoch.current
           pendingKey = ''; emptyFrames = 0; exitGeneration++

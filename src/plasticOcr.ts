@@ -12,19 +12,22 @@ export function parsePlasticDealer(text: string): string | null {
   return /^[0-9]{5}[A-Z]$/.test(line) ? line : null
 }
 
-function region(video: HTMLVideoElement, guide: HTMLElement) {
+function region(video: HTMLVideoElement, guide: HTMLElement, margin = 0) {
   if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null
   const v = video.getBoundingClientRect(), g = guide.getBoundingClientRect()
   if (v.width <= 0 || v.height <= 0 || g.width <= 0 || g.height <= 0) return null
   const scale = Math.max(v.width / video.videoWidth, v.height / video.videoHeight)
-  const x = (g.left - v.left + (video.videoWidth * scale - v.width) / 2) / scale
-  const y = (g.top - v.top + (video.videoHeight * scale - v.height) / 2) / scale
-  const w = g.width / scale, h = g.height / scale
-  if (![x,y,w,h].every(Number.isFinite) || x < 0 || y < 0 || w < 100 || h < 30 ||
-      g.left < v.left || g.top < v.top || g.right > v.right || g.bottom > v.bottom ||
-      x + w > video.videoWidth + .01 || y + h > video.videoHeight + .01) return null
+  const left = Math.max(v.left, g.left - g.width * margin)
+  const top = Math.max(v.top, g.top - g.height * margin)
+  const right = Math.min(v.right, g.right + g.width * margin)
+  const bottom = Math.min(v.bottom, g.bottom + g.height * margin)
+  const x = Math.max(0, (left - v.left + (video.videoWidth * scale - v.width) / 2) / scale)
+  const y = Math.max(0, (top - v.top + (video.videoHeight * scale - v.height) / 2) / scale)
+  const w = Math.min(video.videoWidth - x, (right-left)/scale)
+  const h = Math.min(video.videoHeight - y, (bottom-top)/scale)
+  if (![x,y,w,h].every(Number.isFinite) || w < 100 || h < 30) return null
   const canvas = document.createElement('canvas')
-  const ratio = Math.min(1, 1280 / w)
+  const ratio = Math.min(1, 1600 / w)
   canvas.width = Math.round(w * ratio); canvas.height = Math.round(h * ratio)
   const ctx = canvas.getContext('2d')
   if (!ctx) return null
@@ -122,12 +125,16 @@ export async function readPlasticDealer(worker: PlasticWorker, video: HTMLVideoE
   if (!active()) return null
   const frame = region(video, guide)
   if (!frame) { return null }
+  const expanded = region(video, guide, .25)
   const candidates = locateLabels ? locateLabels(frame) : []
-  const label = candidates[0] ?? frame
+  const wider = expanded && locateLabels ? locateLabels(expanded) : []
+  const labels = [...candidates, ...wider].slice(0, 4)
+  if (!labels.length) labels.push(frame)
   let seen: string | null = null
   // Restore the shared worker before returning to parts mode.
   try {
   await worker.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' })
+  for (const label of labels) {
   for (let pass = 0; pass < 4; pass++) {
     if (!active()) return null
     const strip = pass === 0 ? (smartStrip(label) ?? dealerStrip(label, primary)) : dealerStrip(label, pass === 1 ? primary : pass === 2 ? higher : primary)
@@ -140,6 +147,7 @@ export async function readPlasticDealer(worker: PlasticWorker, video: HTMLVideoE
     if (seen && seen !== dealerCode) { return null }
     seen = dealerCode
     if (Number.isFinite(data.confidence) && data.confidence >= minConfidence) { return { dealerCode, confidence: data.confidence } }
+  }
   }
   return null
   } finally { await worker.setParameters({ tessedit_char_whitelist: '' }) }

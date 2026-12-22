@@ -576,7 +576,6 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             <span className="scanex-chip">{methodText[here.method]} · {thaiTime(here.at)}</span>
           </header>
           {d?.name && <p className="scanex-deliver__name">{d.name}</p>}
-          {!shopDone && !scanning && <div className="scanex-camera-mode__idle"><ScanModeSelector value={scanMode} onChange={selectScanMode} disabled={correcting || finishing || !!similar || refocusing} /></div>}
           <div className="scanex-camera-mode" hidden={!scanning}>
             <div className="scanex-loading__stage scanex-camera-mode__stage">
               <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />

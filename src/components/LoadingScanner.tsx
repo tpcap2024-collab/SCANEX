@@ -1170,7 +1170,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       <main className="scanex-loading scanex-load scanex-loading-work" lang="th">
         <div className="scanex-load__top">
           <header className="scanex-load__bar">
-            <button type="button" className="scanex-load__back" style={backButtonStyle} onClick={onBack}>กลับ</button>
+            <button data-scanex-back="true" aria-label="กลับ" type="button" className="scanex-load__back scanex-back-icon" onClick={onBack}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></button>
             <h1>สแกนขึ้นอะไหล่</h1>
             <span className="scanex-chip">{route} · {thaiDate(tripDate)}</span>
           </header>
@@ -1187,7 +1187,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
       {/* Pinned top: back, title, Route + date, camera, status and scan buttons. */}
       <div className="scanex-load__top">
         <header className="scanex-load__bar">
-          <button type="button" className="scanex-load__back" style={backButtonStyle} disabled={deleting} onClick={() => { stopCamera(); onBack() }}>กลับ</button>
+          <button data-scanex-back="true" aria-label="กลับ" type="button" className="scanex-load__back scanex-back-icon" disabled={deleting} onClick={() => { stopCamera(); onBack() }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></button>
           <h1>สแกนขึ้นอะไหล่</h1>
           <span className="scanex-chip">{route} · {thaiDate(tripDate)}</span>
         </header>

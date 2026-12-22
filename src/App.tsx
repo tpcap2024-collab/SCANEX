@@ -312,6 +312,48 @@ function App() {
   const [route, setRoute] = useState(() => (loadSession() ? loadRoute() : ''))
   const [view, setView] = useState<View>('home')
   const [notice, setNotice] = useState('')
+
+  // V24.6: protect active work from accidental Android browser Back.
+  // A single same-document sentinel is reused; internal Back buttons remain unchanged.
+  const backGuardView = useRef(view)
+  backGuardView.current = view
+  useEffect(() => {
+    const key = '__scanexBackGuardV246'
+    let leaving = false
+    const arm = () => {
+      if (leaving || window.history.state?.[key] === true) return
+      try { window.history.pushState({ ...window.history.state, [key]: true }, '', window.location.href) } catch { /* Browser may restrict history. */ }
+    }
+    const onBack = () => {
+      if (leaving || window.history.state?.[key] === true) return
+      const current = backGuardView.current
+      if (current === 'home' && document.querySelector('[data-scanex-update-safe="true"], .scanex-login')) {
+        if (window.confirm('ออกจาก SCANEX หรือไม่?')) {
+          leaving = true
+          if (window.history.length > 1) window.history.back()
+          else { leaving = false; arm() }
+          return
+        }
+      } else if (current === 'route' || current === 'list') {
+        setView('home')
+      }
+      arm()
+    }
+    const onResume = () => { if (!document.hidden) { leaving = false; arm() } }
+    window.addEventListener('popstate', onBack)
+    window.addEventListener('pageshow', onResume)
+    document.addEventListener('visibilitychange', onResume)
+    // Arm on a real interaction as well, for Chromium history intervention rules.
+    document.addEventListener('click', arm, true)
+    arm()
+    return () => {
+      window.removeEventListener('popstate', onBack)
+      window.removeEventListener('pageshow', onResume)
+      document.removeEventListener('visibilitychange', onResume)
+      document.removeEventListener('click', arm, true)
+    }
+  }, [])
+
   function logout(message = '') {
     clearHome()
     clearSession()

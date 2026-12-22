@@ -1,8 +1,7 @@
-/** Whole-label preview: align a single complete dealer sticker in the guide. */
+/** Whole-label reader: align a single complete dealer sticker in the guide. */
 export type PlasticDealerReading = { dealerCode: string; confidence: number }
 type PlasticWorker = { setParameters(parameters: { tessedit_char_whitelist: string }): Promise<unknown>; recognize(image: HTMLCanvasElement): Promise<{ data: { text: string; confidence: number } }> }
-export type PlasticDebug = { stage: string; labelFound: boolean; size: string; crop: string; raw: string; confidence: number | null; dealer: string; ms: number; pass: number }
-type PlasticReadOptions = { active?: () => boolean; onDebug?: (debug: PlasticDebug) => void; allowedDealers?: ReadonlySet<string>; locateLabels?: (frame: HTMLCanvasElement) => HTMLCanvasElement[] }
+type PlasticReadOptions = { active?: () => boolean; allowedDealers?: ReadonlySet<string>; locateLabels?: (frame: HTMLCanvasElement) => HTMLCanvasElement[] }
 const minConfidence = 75
 const pad = 16
 const primary = [.385, .24, .735, .565] as const
@@ -119,19 +118,12 @@ function contrast({ canvas, ctx }: NonNullable<ReturnType<typeof dealerStrip>>) 
 
 /** The existing single-line worker remains unchanged. No counting or writes. */
 export async function readPlasticDealer(worker: PlasticWorker, video: HTMLVideoElement, guide: HTMLElement,
-  { active = () => true, allowedDealers, locateLabels, onDebug }: PlasticReadOptions = {}): Promise<PlasticDealerReading | null> {
-  const start = performance.now()
-  let debug: PlasticDebug = { stage: 'capture', labelFound: false, size: '', crop: '', raw: '', confidence: null, dealer: '', ms: 0, pass: 0 }
-  const report = (patch: Partial<PlasticDebug>) => {
-    debug = { ...debug, ...patch, ms: Math.round(performance.now() - start) }
-    if (active() && onDebug) onDebug(debug)
-  }
+  { active = () => true, allowedDealers, locateLabels }: PlasticReadOptions = {}): Promise<PlasticDealerReading | null> {
   if (!active()) return null
   const frame = region(video, guide)
-  if (!frame) { report({ stage: 'invalid guide / camera frame' }); return null }
+  if (!frame) { return null }
   const candidates = locateLabels ? locateLabels(frame) : []
   const label = candidates[0] ?? frame
-  debug = { ...debug, labelFound: candidates.length > 0, size: `${label.width} x ${label.height}` }
   let seen: string | null = null
   // Restore the shared worker before returning to parts mode.
   try {
@@ -140,19 +132,15 @@ export async function readPlasticDealer(worker: PlasticWorker, video: HTMLVideoE
     if (!active()) return null
     const strip = pass === 0 ? (smartStrip(label) ?? dealerStrip(label, primary)) : dealerStrip(label, pass === 1 ? primary : higher)
     if (!strip || (pass === 2 && !contrast(strip))) continue
-    let crop = ''
-    if (onDebug) { try { crop = strip.canvas.toDataURL('image/jpeg', .82) } catch { /* preview optional */ } }
     // Publish only completed attempts, so the last raw result stays readable.
     const { data } = await worker.recognize(strip.canvas)
     if (!active()) return null
     const dealerCode = parsePlasticDealer(data.text)
-    report({ stage: 'OCR result', crop, pass: pass + 1, raw: data.text.slice(0, 160), confidence: data.confidence, dealer: dealerCode ?? '' })
     if (!dealerCode || (allowedDealers && !allowedDealers.has(dealerCode))) continue
-    if (seen && seen !== dealerCode) { report({ stage: 'conflicting codes' }); return null }
+    if (seen && seen !== dealerCode) { return null }
     seen = dealerCode
-    if (Number.isFinite(data.confidence) && data.confidence >= minConfidence) { report({ stage: 'accepted frame' }); return { dealerCode, confidence: data.confidence } }
+    if (Number.isFinite(data.confidence) && data.confidence >= minConfidence) { return { dealerCode, confidence: data.confidence } }
   }
-  report({ stage: 'no accepted code' })
   return null
   } finally { await worker.setParameters({ tessedit_char_whitelist: '' }) }
 }

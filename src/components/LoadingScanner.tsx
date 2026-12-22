@@ -1,4 +1,4 @@
-import { readPlasticDealer } from '../plasticOcr'
+import { readPlasticDealer, type PlasticDebug } from '../plasticOcr'
 import ScanModeSelector, { type ScanMode } from './ScanModeSelector'
 import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
@@ -608,6 +608,9 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
   const workerRef = useRef<Worker | null>(null)
   const loopId = useRef(0)
   const resetEpoch = useRef(0)
+  const [plasticDebug, setPlasticDebug] = useState<PlasticDebug | null>(null)
+  const [debugEnabled, setDebugEnabled] = useState(true)
+  const debugEnabledRef = useRef(true)
   const [scanMode, setScanMode] = useState<ScanMode>('parts')
   const scanModeRef = useRef<ScanMode>('parts')
   const modeEpoch = useRef(0)
@@ -615,6 +618,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
     if (scanModeRef.current === next) return
     scanModeRef.current = next
     modeEpoch.current++
+    setPlasticDebug(null)
     setScanMode(next)
     setFlash('')
     setStatus('')
@@ -830,7 +834,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
           plasticFrameTime = video.currentTime
           nextPlasticRead = Date.now() + 250
           try {
-            const result = await readPlasticDealer(worker, video, guide, { active: currentPlastic, locateLabels: findPhotoLabels })
+            const result = await readPlasticDealer(worker, video, guide, { active: currentPlastic, locateLabels: findPhotoLabels, onDebug: debugEnabledRef.current ? data => { if (currentPlastic() && debugEnabledRef.current) setPlasticDebug(data) } : undefined })
             if (!currentPlastic()) continue
             if (!result) {
               plasticPending = ''
@@ -846,6 +850,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
             if (!currentPlastic()) continue
             plasticPending = ''
             console.warn('[SCANEX] Plastic OCR preview failed', error)
+            if (debugEnabledRef.current) setPlasticDebug(old => ({ ...(old ?? { labelFound: false, size: '', crop: '', raw: '', confidence: null, dealer: '', ms: 0, pass: 0 }), stage: error instanceof Error ? error.message : 'OCR error' }))
             if (!plasticDisplayed) setStatus('อ่านรหัสร้านไม่สำเร็จ ลองเล็งใหม่')
             nextPlasticRead = Date.now() + 750
           }
@@ -1171,6 +1176,18 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
               <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ซ้ำ?' : flash === 'err' ? '✕' : '✓'}</div>
             </div>
             {(scanning || status) && <p className="scanex-load__status" role="status" aria-live="polite">{status}</p>}
+            {scanMode === 'plastic' && <section style={{ background: '#142942', color: '#fff', border: '1px solid #467090', borderRadius: 8, padding: 8, fontSize: 13 }}>
+              <button type="button" aria-pressed={debugEnabled} onClick={() => { const next = !debugEnabledRef.current; debugEnabledRef.current = next; setDebugEnabled(next); if (!next) setPlasticDebug(null) }} style={{ minHeight: 36, width: '100%' }}>{debugEnabled ? 'ปิด Debug' : 'เปิด Debug'}</button>
+              {debugEnabled && (plasticDebug ? <div style={{ overflowWrap: 'anywhere' }}>
+                <div>Stage: {plasticDebug.stage} | Pass: {plasticDebug.pass}</div>
+                <div>Label: {plasticDebug.labelFound ? 'YES' : 'NO / guide fallback'} | {plasticDebug.size || '-'}</div>
+                {plasticDebug.crop && <img src={plasticDebug.crop} alt="OCR crop" style={{ display: 'block', maxWidth: '100%', maxHeight: 90, objectFit: 'contain', background: '#fff', margin: '4px auto' }} />}
+                <div>Raw: {plasticDebug.raw || '-'}</div>
+                <div>Confidence: {plasticDebug.confidence === null ? '-' : plasticDebug.confidence.toFixed(1)} | Dealer: {plasticDebug.dealer || '-'}</div>
+                <div>Time: {plasticDebug.ms} ms</div>
+              </div> : <div>Waiting for OCR...</div>)}
+            </section>}
+
             {repeat && <div role="alertdialog" aria-labelledby="scanex-repeat" className="scanex-load__repeat">
               <p id="scanex-repeat">พบอะไหล่ซ้ำ<br />{repeat.dealerCode} | {repeat.partNo}<br />
                 <span>สแกนไปแล้ว {repeat.count} ชิ้นในเที่ยวนี้</span></p>

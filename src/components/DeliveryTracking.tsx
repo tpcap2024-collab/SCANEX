@@ -84,7 +84,7 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
 
   return <main className="sx-track" lang="th">
     <header className="sx-track__head">
-      <button type="button" className="sx-track__back" onClick={onBack} aria-label="กลับ"><Icon d={icons.back} /></button>
+      <button type="button" data-scanex-back="true" className="sx-track__back scanex-back-icon" onClick={onBack} aria-label="กลับ"><Icon d={icons.back} /></button>
       <div><h1>ติดตามการจัดส่ง</h1><p>{route} · {thaiDate(date)}</p></div>
       <button type="button" className="sx-track__refresh" onClick={() => void load()} disabled={busy}>{busy ? 'กำลังโหลด…' : 'รีเฟรช'}</button>
     </header>

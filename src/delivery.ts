@@ -99,3 +99,28 @@ export function getPosition(timeoutMs: number): Promise<Position> {
     )
   })
 }
+// V25.0: read-only trip tracking. Times are ISO / sheet strings from the server; nothing is invented here.
+export type TrackingStation = {
+  dealerCode: string; name: string; loaded: number; delivered: number; plasticLoaded: number; plasticDelivered: number
+  checkinAt: string; checkinMethod: string; lastDeliveredAt: string; completed: boolean; photos: string[]
+}
+export type TrackingInfo = {
+  status: 'OPEN' | 'CONFIRMED'; loadStartedAt: string; loadConfirmedAt: string; loadedTotal: number; plasticTotal: number
+  finishedAt: string; completed: boolean; stations: TrackingStation[]
+}
+const str = (v: unknown) => typeof v === 'string' ? v : ''
+const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0
+export async function fetchTracking(token: string, route: string, date: string): Promise<{ status: number; info: TrackingInfo | null; error: string }> {
+  const { status, data } = await postApi('/api/delivery-tracking', { route, date }, token)
+  if (status !== 200 || !data || data.ok !== true) return { status, info: null, error: str(data?.error) }
+  const stations = Array.isArray(data.stations) ? data.stations.slice(0, 500).map((x: Record<string, unknown>) => ({
+    dealerCode: str(x.dealerCode), name: str(x.name), loaded: num(x.loaded), delivered: num(x.delivered),
+    plasticLoaded: num(x.plasticLoaded), plasticDelivered: num(x.plasticDelivered), checkinAt: str(x.checkinAt),
+    checkinMethod: str(x.checkinMethod), lastDeliveredAt: str(x.lastDeliveredAt), completed: x.completed === true,
+    photos: Array.isArray(x.photos) ? x.photos.filter((p): p is string => typeof p === 'string' && /^https:\/\//.test(p)).slice(0, 10) : [],
+  })) : []
+  return { status, error: '', info: {
+    status: data.status === 'CONFIRMED' ? 'CONFIRMED' : 'OPEN', loadStartedAt: str(data.loadStartedAt), loadConfirmedAt: str(data.loadConfirmedAt),
+    loadedTotal: num(data.loadedTotal), plasticTotal: num(data.plasticTotal), finishedAt: str(data.finishedAt), completed: data.completed === true, stations,
+  } }
+}

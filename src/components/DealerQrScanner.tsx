@@ -6,7 +6,6 @@ import './LoadingScanner.css'
 // "SCANEX-DEALER:<code>" of a dealer that has parts in this trip.
 type QrDetector = { detect(source: CanvasImageSource): Promise<{ rawValue: string }[]> }
 type QrDetectorClass = { new (options: { formats: string[] }): QrDetector; getSupportedFormats?: () => Promise<string[]> }
-const backButtonStyle = { minHeight: 44, minWidth: 64, paddingInline: 14, borderRadius: 10, border: '1px solid #bae6fd', background: '#e0f2fe', color: '#0f172a', fontWeight: 800, flexShrink: 0 } as const
 export default function DealerQrScanner({ allowed, onFound, onCancel }: { allowed: string[]; onFound: (dealerCode: string) => void; onCancel: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const onFoundRef = useRef(onFound)
@@ -102,7 +101,7 @@ export default function DealerQrScanner({ allowed, onFound, onCancel }: { allowe
   return (
     <main className="scanex-loading" lang="th">
       <header style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', width: '100%' }}>
-        <button type="button" style={backButtonStyle} onClick={onCancel}>ยกเลิก</button>
+        <button type="button" data-scanex-back="true" aria-label="กลับ" className="scanex-back-icon" onClick={onCancel}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></button>
         <h1 style={{ margin: 0, minWidth: 0 }}>สแกน QR ร้าน</h1>
       </header>
       <div className="scanex-loading__stage">

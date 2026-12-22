@@ -1,3 +1,4 @@
+import ScanModeSelector, { type ScanMode } from './ScanModeSelector'
 import { apiBase } from '../session'
 import { useEffect, useRef, useState } from 'react'
 import type { Worker } from 'tesseract.js'
@@ -95,6 +96,17 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   const workerRef = useRef<Worker | null>(null)
   const loopId = useRef(0)
   const resetEpoch = useRef(0)
+  const [scanMode, setScanMode] = useState<ScanMode>('parts')
+  const scanModeRef = useRef<ScanMode>('parts')
+  const modeEpoch = useRef(0)
+  function selectScanMode(next: ScanMode) {
+    if (scanModeRef.current === next) return
+    scanModeRef.current = next
+    modeEpoch.current++
+    setScanMode(next)
+    setFlash('')
+    setStatus('')
+  }
   const focusBusy = useRef(false)
   const [refocusing, setRefocusing] = useState(false)
   const syncBusy = useRef(false)
@@ -299,10 +311,11 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
       return
     }
     let exitGeneration = 0
+    let appliedMode = modeEpoch.current
     let appliedReset = resetEpoch.current
     const monitorVideo = videoRef.current, monitorGuide = guideRef.current
     const stopExitMonitor = monitorVideo && monitorGuide
-      ? startLabelExitMonitor(monitorVideo, monitorGuide, active, () => !armed && !focusBusy.current && appliedReset === resetEpoch.current, () => {
+      ? startLabelExitMonitor(monitorVideo, monitorGuide, active, () => scanModeRef.current === 'parts' && appliedMode === modeEpoch.current && !armed && !focusBusy.current && appliedReset === resetEpoch.current, () => {
           armed = true; emptyFrames = 0; pendingKey = ''; exitGeneration++
         }) : () => undefined
     try {
@@ -310,7 +323,12 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
       await sleep(50)
       const video = videoRef.current, guide = guideRef.current
       if (!active() || !video || !guide || video.readyState < 2) continue
-        if (focusBusy.current) continue
+        if (appliedMode !== modeEpoch.current) {
+          appliedMode = modeEpoch.current
+          pendingKey = ''; emptyFrames = 0
+          // Mode changes must not unlock the last accepted parts label.
+        }
+        if (scanModeRef.current !== 'parts' || focusBusy.current) continue
         if (appliedReset !== resetEpoch.current) {
           appliedReset = resetEpoch.current
           pendingKey = ''; emptyFrames = 0; exitGeneration++
@@ -319,15 +337,17 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
         }
         const capturedReset = resetEpoch.current
         const capturedGeneration = exitGeneration
-      const frame = await readFrame(worker, video, guide, () => active() && capturedReset === resetEpoch.current, () => {
+        const capturedMode = modeEpoch.current
+        const currentRead = () => active() && capturedReset === resetEpoch.current && capturedMode === modeEpoch.current
+      const frame = await readFrame(worker, video, guide, currentRead, () => {
         const go = armed || Date.now() - lastSeenAt >= 50
         if (go) setStatus('กำลังอ่าน…')
         return go
       })
       if (!active()) return
-        if (capturedReset !== resetEpoch.current) continue
+        if (!currentRead()) continue
         if (!frame) return
-      if (capturedGeneration !== exitGeneration || capturedReset !== resetEpoch.current) continue
+      if (capturedGeneration !== exitGeneration || !currentRead()) continue
       if (frame.kind === 'empty') {
         pendingKey = ''
         if (++emptyFrames >= 3) armed = true
@@ -519,6 +539,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             <span className="scanex-chip">{methodText[here.method]} · {thaiTime(here.at)}</span>
           </header>
           {d?.name && <p className="scanex-deliver__name">{d.name}</p>}
+          {!shopDone && <ScanModeSelector value={scanMode} onChange={selectScanMode} disabled={correcting || finishing || !!similar || refocusing} />}
           <div className="scanex-loading__stage" hidden={!scanning}>
             <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
             <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
@@ -528,7 +549,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
           {scanning
             ? <div className="scanex-load__row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 3fr) minmax(0, 1fr)', gap: 4 }}>
                 <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, fontSize: 'clamp(10px, 3vw, 14px)', whiteSpace: 'nowrap', background: '#b91c1c', color: '#fff' }} onClick={stopCamera}>หยุดสแกน</button>
-                  <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#0284c7', color: '#fff' }} disabled={refocusing || correcting || finishing} onClick={() => void resetAndRefocus()}>{refocusing ? 'กำลังโฟกัส…' : 'ตรวจจับ'}</button>
+                  <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#0284c7', color: '#fff' }} disabled={scanMode !== 'parts' || refocusing || correcting || finishing} onClick={() => void resetAndRefocus()}>{refocusing ? 'กำลังโฟกัส…' : 'ตรวจจับ'}</button>
                 {<button disabled={!torchAvailable} type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#facc15', color: '#111827', fontSize: 'clamp(10px, 3vw, 14px)', whiteSpace: 'nowrap' }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
               </div>
             : !shopDone && <button type="button" onClick={() => void startCamera()} style={qrStyle}>

@@ -35,7 +35,7 @@ function region(video: HTMLVideoElement, guide: HTMLElement) {
 function dealerStrip(label: HTMLCanvasElement, [l,t,r,b]: readonly [number,number,number,number]) {
   const x = Math.round(l * label.width), y = Math.round(t * label.height)
   const w = Math.round(r * label.width) - x, h = Math.round(b * label.height) - y
-  const scale = Math.min(3, Math.max(1, 336 / w))
+  const scale = Math.min(3, Math.max(1, 480 / w))
   const canvas = document.createElement('canvas')
   canvas.width = Math.round(w * scale) + pad * 2; canvas.height = Math.round(h * scale) + pad * 2
   const ctx = canvas.getContext('2d')
@@ -128,10 +128,10 @@ export async function readPlasticDealer(worker: PlasticWorker, video: HTMLVideoE
   // Restore the shared worker before returning to parts mode.
   try {
   await worker.setParameters({ tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789' })
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < 4; pass++) {
     if (!active()) return null
-    const strip = pass === 0 ? (smartStrip(label) ?? dealerStrip(label, primary)) : dealerStrip(label, pass === 1 ? primary : higher)
-    if (!strip || (pass === 2 && !contrast(strip))) continue
+    const strip = pass === 0 ? (smartStrip(label) ?? dealerStrip(label, primary)) : dealerStrip(label, pass === 1 ? primary : pass === 2 ? higher : primary)
+    if (!strip || (pass >= 2 && !contrast(strip))) continue
     // Publish only completed attempts, so the last raw result stays readable.
     const { data } = await worker.recognize(strip.canvas)
     if (!active()) return null

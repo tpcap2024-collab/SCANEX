@@ -1194,7 +1194,6 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         {locked
           ? <p className="scanex-load__locked" role="status">✓ ยืนยันแล้ว{trip?.confirmedBy ? ` · ${trip.confirmedBy}` : ''}{trip?.confirmedAt ? ` · ${thaiTime(trip.confirmedAt)}` : ''}<br /><small>แก้ไขได้เมื่อหัวหน้าปลดล็อก</small></p>
           : <>
-            {!scanning && <div className="scanex-camera-mode__idle scanex-camera-mode__idle--no-note"><ScanModeSelector value={scanMode} onChange={selectScanMode} disabled={busy || !!repeat || refocusing} /></div>}
             <div className="scanex-camera-mode" hidden={!scanning}>
               <div className="scanex-loading__stage scanex-camera-mode__stage">
                 <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />

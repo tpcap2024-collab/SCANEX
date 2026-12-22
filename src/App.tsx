@@ -313,25 +313,33 @@ function App() {
   const [view, setView] = useState<View>('home')
   const [notice, setNotice] = useState('')
 
-  // V24.6: protect active work from accidental Android browser Back.
-  // A single same-document sentinel is reused; internal Back buttons remain unchanged.
+  // V24.7: arm history only during a real user interaction.
   const backGuardView = useRef(view)
   backGuardView.current = view
   useEffect(() => {
-    const key = '__scanexBackGuardV246'
+    const key = '__scanexBackGuardV247'
+    let armed = false
     let leaving = false
     const arm = () => {
       if (leaving || window.history.state?.[key] === true) return
-      try { window.history.pushState({ ...window.history.state, [key]: true }, '', window.location.href) } catch { /* Browser may restrict history. */ }
+      try {
+        window.history.pushState({ ...window.history.state, [key]: true }, '', window.location.href)
+        armed = true
+      } catch { /* History may be restricted by the browser. */ }
+    }
+    const activate = (event: Event) => {
+      if (!event.isTrusted) return
+      leaving = false
+      arm()
     }
     const onBack = () => {
-      if (leaving || window.history.state?.[key] === true) return
+      if (!armed || leaving || window.history.state?.[key] === true) return
       const current = backGuardView.current
       if (current === 'home' && document.querySelector('[data-scanex-update-safe="true"], .scanex-login')) {
         if (window.confirm('ออกจาก SCANEX หรือไม่?')) {
           leaving = true
-          if (window.history.length > 1) window.history.back()
-          else { leaving = false; arm() }
+          armed = false
+          window.history.back()
           return
         }
       } else if (current === 'route' || current === 'list') {
@@ -339,18 +347,25 @@ function App() {
       }
       arm()
     }
-    const onResume = () => { if (!document.hidden) { leaving = false; arm() } }
+    const resume = () => {
+      if (!document.hidden) {
+        leaving = false
+        if (window.history.state?.[key] === true) armed = true
+      }
+    }
+    // No initial pushState: Chromium can skip entries created without activation.
+    if (window.history.state?.[key] === true) armed = true
+    document.addEventListener('click', activate, true)
+    document.addEventListener('keydown', activate, true)
     window.addEventListener('popstate', onBack)
-    window.addEventListener('pageshow', onResume)
-    document.addEventListener('visibilitychange', onResume)
-    // Arm on a real interaction as well, for Chromium history intervention rules.
-    document.addEventListener('click', arm, true)
-    arm()
+    window.addEventListener('pageshow', resume)
+    document.addEventListener('visibilitychange', resume)
     return () => {
+      document.removeEventListener('click', activate, true)
+      document.removeEventListener('keydown', activate, true)
       window.removeEventListener('popstate', onBack)
-      window.removeEventListener('pageshow', onResume)
-      document.removeEventListener('visibilitychange', onResume)
-      document.removeEventListener('click', arm, true)
+      window.removeEventListener('pageshow', resume)
+      document.removeEventListener('visibilitychange', resume)
     }
   }, [])
 

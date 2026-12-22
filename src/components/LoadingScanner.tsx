@@ -803,7 +803,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
             void loadScannerWorker(getWorker, releaseWorker).then((next: Worker) => {
               if (!active()) { releaseWorker(next); return }
               workerRef.current = next
-              if (scanModeRef.current === 'plastic') setStatus('เล็งเฉพาะรหัสร้านตัวใหญ่ให้อยู่ในกรอบ')
+              if (scanModeRef.current === 'plastic') setStatus('เล็งฉลากทั้งใบให้อยู่ในกรอบ')
               else setStatus('เล็งฉลากให้อยู่ในกรอบ')
             }, (error: unknown) => {
               if (!active()) return
@@ -818,21 +818,23 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         if (appliedReset !== resetEpoch.current) {
           appliedReset = resetEpoch.current
           pendingKey = ''; emptyFrames = 0; exitGeneration++
+          plasticPending = ''; plasticDisplayed = ''; plasticFrameTime = -1; nextPlasticRead = 0
           // Explicit operator request: re-arm once, then resume normal duplicate lock.
           armed = true; lastSeenAt = 0
         }
         if (scanModeRef.current === 'plastic') {
           if (Date.now() < nextPlasticRead || video.currentTime === plasticFrameTime) continue
           const epoch = modeEpoch.current
-          const currentPlastic = () => active() && modeEpoch.current === epoch && scanModeRef.current === 'plastic'
+          const plasticReset = resetEpoch.current
+          const currentPlastic = () => active() && resetEpoch.current === plasticReset && modeEpoch.current === epoch && scanModeRef.current === 'plastic'
           plasticFrameTime = video.currentTime
           nextPlasticRead = Date.now() + 250
           try {
-            const result = await readPlasticDealer(worker, video, guide, { active: currentPlastic })
+            const result = await readPlasticDealer(worker, video, guide, { active: currentPlastic, locateLabels: findPhotoLabels })
             if (!currentPlastic()) continue
             if (!result) {
               plasticPending = ''
-              if (!plasticDisplayed) setStatus('เล็งเฉพาะรหัสร้านตัวใหญ่ให้อยู่ในกรอบ')
+              if (!plasticDisplayed) setStatus('เล็งฉลากทั้งใบให้อยู่ในกรอบ')
               continue
             }
             if (plasticPending === result.dealerCode && plasticDisplayed !== result.dealerCode) {
@@ -1165,7 +1167,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
             <ScanModeSelector value={scanMode} onChange={selectScanMode} disabled={busy || !!repeat || refocusing} />
             <div className="scanex-loading__stage" hidden={!scanning}>
               <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
-              <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: scanMode === 'plastic' ? '4 / 1' : '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
+              <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: scanMode === 'plastic' ? '2.6 / 1' : '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
               <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ซ้ำ?' : flash === 'err' ? '✕' : '✓'}</div>
             </div>
             {(scanning || status) && <p className="scanex-load__status" role="status" aria-live="polite">{status}</p>}
@@ -1180,7 +1182,7 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
             {scanning
               ? <div className="scanex-load__row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 3fr) minmax(0, 1fr)', gap: 4 }}>
                   <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, fontSize: 'clamp(10px, 3vw, 14px)', whiteSpace: 'nowrap', background: '#b91c1c', color: '#fff' }} onClick={stopCamera}>หยุดสแกน</button>
-                  <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#0284c7', color: '#fff' }} disabled={scanMode !== 'parts' || refocusing || !!repeat} onClick={() => void resetAndRefocus()}>{refocusing ? 'กำลังโฟกัส…' : 'ตรวจจับ'}</button>
+                  <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#0284c7', color: '#fff' }} disabled={refocusing || !!repeat} onClick={() => void resetAndRefocus()}>{refocusing ? 'กำลังโฟกัส…' : 'ตรวจจับ'}</button>
                   {<button disabled={!torchAvailable} type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#facc15', color: '#111827', fontSize: 'clamp(10px, 3vw, 14px)', whiteSpace: 'nowrap' }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
                 </div>
               : <button type="button" disabled={busy} onClick={() => void startCamera()} style={startStyle}>

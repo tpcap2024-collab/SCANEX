@@ -1,3 +1,4 @@
+import { loadScannerWorker } from './ocrStartup'
 import ScanModeSelector, { type ScanMode } from './ScanModeSelector'
 import { apiBase } from '../session'
 import { useEffect, useRef, useState } from 'react'
@@ -301,15 +302,9 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     const active = () => id === loopId.current
     const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms))
     let armed = true, emptyFrames = 0, lastKey = '', lastSeenAt = 0, pendingKey = ''
-    setStatus('กำลังโหลดตัวอ่าน…')
-    let worker: Worker
-    try {
-      if (!workerRef.current) workerRef.current = await createOcrWorker()
-      worker = workerRef.current
-    } catch {
-      if (active()) { setStatus('โหลดตัวอ่านไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วเปิดกล้องใหม่'); stopCamera() }
-      return
-    }
+    let starting = false
+    let startupError = ''
+    if (scanModeRef.current === 'parts') setStatus('เล็งฉลากให้อยู่ในกรอบ')
     let exitGeneration = 0
     let appliedMode = modeEpoch.current
     let appliedReset = resetEpoch.current
@@ -329,6 +324,30 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
           // Mode changes must not unlock the last accepted parts label.
         }
         if (scanModeRef.current !== 'parts' || focusBusy.current) continue
+        if (startupError) {
+          setStatus(startupError)
+          stopCamera()
+          return
+        }
+        const worker = workerRef.current
+        if (!worker) {
+          if (!starting) {
+            starting = true
+            setStatus('กำลังโหลดตัวอ่าน…')
+            void loadScannerWorker(createOcrWorker, releaseWorker).then(next => {
+              if (!active()) { releaseWorker(next); return }
+              workerRef.current = next
+              if (scanModeRef.current === 'parts') setStatus('เล็งฉลากให้อยู่ในกรอบ')
+            }, error => {
+              if (!active()) return
+              console.warn('[SCANEX] OCR startup failed', error)
+              startupError = error instanceof Error && error.message === 'ocr-startup-timeout'
+                ? 'โหลดตัวอ่านเกิน 25 วินาที ตรวจเน็ตแล้วกดเริ่มสแกนใหม่'
+                : 'โหลดตัวอ่านไม่สำเร็จ ตรวจเน็ตแล้วกดเริ่มสแกนใหม่'
+            })
+          }
+          continue
+        }
         if (appliedReset !== resetEpoch.current) {
           appliedReset = resetEpoch.current
           pendingKey = ''; emptyFrames = 0; exitGeneration++

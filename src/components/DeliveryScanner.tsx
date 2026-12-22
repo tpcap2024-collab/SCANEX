@@ -576,12 +576,16 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             <span className="scanex-chip">{methodText[here.method]} · {thaiTime(here.at)}</span>
           </header>
           {d?.name && <p className="scanex-deliver__name">{d.name}</p>}
-          {!shopDone && <ScanModeSelector value={scanMode} onChange={selectScanMode} disabled={correcting || finishing || !!similar || refocusing} />}
-          <div className="scanex-loading__stage" hidden={!scanning}>
-            <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
-            <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
-            <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ครบ' : flash === 'err' ? '✕' : '✓'}</div>
+          {!shopDone && !scanning && <div className="scanex-camera-mode__idle"><ScanModeSelector value={scanMode} onChange={selectScanMode} disabled={correcting || finishing || !!similar || refocusing} /></div>}
+          <div className="scanex-camera-mode" hidden={!scanning}>
+            <div className="scanex-loading__stage scanex-camera-mode__stage">
+              <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
+              <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
+              <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? 'ครบ' : flash === 'err' ? '✕' : '✓'}</div>
+              {!shopDone && scanning && <div className="scanex-camera-mode__overlay"><ScanModeSelector value={scanMode} onChange={selectScanMode} disabled={correcting || finishing || !!similar || refocusing} /></div>}
+            </div>
           </div>
+          {scanning && !shopDone && scanMode === 'plastic' && <small className="scanex-mode-selector__note" role="status">โหมดทดลอง ยังไม่บันทึกยอดลัง</small>}
           {(scanning || status || shopDone) && <p className="scanex-load__status" role="status" aria-live="polite">{status || 'ร้านนี้ส่งครบแล้ว'}</p>}
           {scanning
             ? <div className="scanex-load__row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 3fr) minmax(0, 1fr)', gap: 4 }}>

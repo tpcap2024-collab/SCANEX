@@ -118,7 +118,7 @@ function deliveryReply(data) {
     dealers, completed: data?.completed === true, awarded: data?.awarded === true,
   }
 }
-const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync', '/api/delivery-finish'])
+const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync', '/api/delivery-finish', '/api/delivery-tracking'])
 let active = 0
 createServer(async (req, res) => {
   const send = (status, data) => {
@@ -248,6 +248,27 @@ createServer(async (req, res) => {
       const data=await callGas({action:'delivery_finish',employeeId:session.sub,...p})
       if(data?.ok!==true) return send(data?.error==='user_inactive'?401:data?.error==='trip_changed'?409:503,{error:data?.error??'unknown'})
       return send(200,{ok:true,...deliveryReply(data)})
+    }
+    // V25.0 read-only tracking for one trip.
+    if (req.url === '/api/delivery-tracking') {
+      const p = tripParams(body)
+      if (!p || !deliveryDateOk(p.date)) return send(400, { error: 'invalid_trip' })
+      const data = await callGas({ action: 'delivery_tracking', employeeId: session.sub, ...p })
+      if (data?.ok !== true) {
+        if (data?.error === 'user_inactive') return send(401, { error: 'user_inactive' })
+        if (data?.error === 'invalid_trip') return send(400, { error: 'invalid_trip' })
+        throw gasError(data)
+      }
+      const s = v => typeof v === 'string' ? v.slice(0, 40) : ''
+      const n = v => Number.isInteger(v) && v >= 0 ? v : 0
+      const stations = Array.isArray(data.stations) ? data.stations.slice(0, 500).map(x => ({
+        dealerCode: s(x?.dealerCode), name: typeof x?.name === 'string' ? x.name.slice(0, 120) : '', loaded: n(x?.loaded), delivered: n(x?.delivered),
+        plasticLoaded: n(x?.plasticLoaded), plasticDelivered: n(x?.plasticDelivered), checkinAt: s(x?.checkinAt), checkinMethod: s(x?.checkinMethod),
+        lastDeliveredAt: s(x?.lastDeliveredAt), completed: x?.completed === true, photos: [],
+      })) : []
+      return send(200, { ok: true, status: data.status === 'CONFIRMED' ? 'CONFIRMED' : 'OPEN', loadStartedAt: s(data.loadStartedAt),
+        loadConfirmedAt: s(data.loadConfirmedAt), loadedTotal: n(data.loadedTotal), plasticTotal: n(data.plasticTotal),
+        finishedAt: s(data.finishedAt), completed: data.completed === true, stations })
     }
     if (req.url === '/api/delivery') {
       const p = tripParams(body)

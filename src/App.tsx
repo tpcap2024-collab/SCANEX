@@ -409,7 +409,7 @@ function App() {
     return <div className="scanex-work-theme" data-scanex-theme={theme}>{<RouteScanner onCancel={() => setView('home')} onFound={next => { saveRoute(next); setRoute(next); setView('home') }} />}</div>
   }
   if (view === 'load' && route) {
-    return <div className="scanex-work-theme" data-scanex-theme={theme}>{<LoadingScanner route={route} token={session.token} onBack={() => { expireHome(homeKey(session.employeeId, 'done', route, bangkokDate())); setView('home') }} onSessionExpired={expired} />}</div>
+    return <div className="scanex-work-theme" data-scanex-theme={theme}>{<LoadingScanner route={route} token={session.token} onBack={() => { expireHome(homeKey(session.employeeId, 'done', route, bangkokDate())); setView('home') }} onNext={() => { expireHome(homeKey(session.employeeId, 'done', route, bangkokDate())); unlockSounds(); setView('deliver') }} onSessionExpired={expired} />}</div>
   }
   if (view === 'deliver' && route) {
     return <div className="scanex-work-theme" data-scanex-theme={theme}>{<DeliveryScanner route={route} token={session.token} onBack={() => { expireHome(homeKey(session.employeeId, 'done', route, bangkokDate())); expireHome(homeKey(session.employeeId, 'points')); setView('home') }} onSessionExpired={expired} />}</div>

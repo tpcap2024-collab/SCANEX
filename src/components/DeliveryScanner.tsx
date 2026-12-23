@@ -9,6 +9,8 @@ import './DeliveryHome.css'
 import DealerQrScanner from './DealerQrScanner'
 import QuestCamera from './QuestCamera'
 import { listPhotos, prunePhotos, putPhoto, questPoints, uploadPhoto, type QuestPhoto } from '../questPhoto'
+import { contrastVariant, cropLabel, findPhotoLabels, ocrRetryThreshold, stickerRegion } from './LoadingScanner'
+import { parsePlasticDealer, plasticDealerBounds, plasticLabelExitFrames } from '../plasticOcr'
 import { cameraError, cameraHeight, cameraWidth, createOcrWorker, startLabelExitMonitor, readFrame, releaseWorker, type Reading } from '../ocr'
 import { playSound, unlockSounds, type Sound } from '../sound'
 import { bangkokDate, thaiDate, thaiTime } from '../trip'
@@ -109,7 +111,20 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   // V26.0 quest: arrival photo of the dealer entrance.
   const [questOpen, setQuestOpen] = useState(false)
   const [questPhotos, setQuestPhotos] = useState<QuestPhoto[]>([])
-  const [questMsg, setQuestMsg] = useState('')
+  // V26.1: quest pop-up ('open' card / 'mini' badge) and reward toast.
+  const [questPop, setQuestPop] = useState<'' | 'open' | 'mini'>('')
+  const [questToast, setQuestToast] = useState<{ id: number; points: number; text: string } | null>(null)
+  useEffect(() => {
+    if (questPop !== 'open') return
+    const t = window.setTimeout(() => setQuestPop(p => p === 'open' ? 'mini' : p), 6000)
+    return () => window.clearTimeout(t)
+  }, [questPop])
+  useEffect(() => {
+    if (!questToast) return
+    const t = window.setTimeout(() => setQuestToast(c => c?.id === questToast.id ? null : c), questToast.points > 0 ? 1800 : 2600)
+    return () => window.clearTimeout(t)
+  }, [questToast])
+  function toast(points: number, text: string) { setQuestToast({ id: Date.now(), points, text }) }
   const questBusy = useRef(false)
   // Refs read by the scan loop and the background sync.
   const infoRef = useRef(info); infoRef.current = info
@@ -238,6 +253,9 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     setNotice('')
     setStatus('')
     setMode('scan')
+    const shot = questPhotos.some(p => p.dealerCode === dealerCode && p.date === dateRef.current && p.quest === 'arrival' && p.status !== 'refused')
+    setQuestPop(shot ? 'mini' : 'open')
+    if (!shot) { try { navigator.vibrate?.(60) } catch { /* not supported */ } }
   }
   // QR is the main check-in. GPS is recorded at the same time (not blocking) to measure accuracy.
   function onQrFound(dealerCode: string) {
@@ -329,6 +347,8 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     const active = () => id === loopId.current
     const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms))
     let armed = true, emptyFrames = 0, lastKey = '', lastSeenAt = 0, pendingKey = ''
+    // V26.1 plastic crates: same reading as the loading page (V24.3).
+    let plasticArmed = true, plasticLast = '', plasticPrevious = '', plasticEmpty = 0, plasticPass = 0, plasticFrameTime = -1, plasticReset = resetEpoch.current, plasticWrong = ''
     let starting = false
     let startupError = ''
     if (scanModeRef.current === 'parts') setStatus('เล็งฉลากให้อยู่ในกรอบ')
@@ -350,7 +370,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
           pendingKey = ''; emptyFrames = 0
           // Mode changes must not unlock the last accepted parts label.
         }
-        if (scanModeRef.current !== 'parts' || focusBusy.current) continue
+        if (focusBusy.current) continue
         if (startupError) {
           setStatus(startupError)
           stopCamera()
@@ -364,7 +384,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             void loadScannerWorker(createOcrWorker, releaseWorker).then((next: Worker) => {
               if (!active()) { releaseWorker(next); return }
               workerRef.current = next
-              if (scanModeRef.current === 'parts') setStatus('เล็งฉลากให้อยู่ในกรอบ')
+              setStatus(scanModeRef.current === 'parts' ? 'เล็งฉลากให้อยู่ในกรอบ' : 'เล็งฉลากลังให้อยู่ในกรอบ')
             }, (error: unknown) => {
               if (!active()) return
               console.warn('[SCANEX] OCR startup failed', error)
@@ -372,6 +392,59 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
                 ? 'โหลดตัวอ่านเกิน 25 วินาที ตรวจเน็ตแล้วกดเริ่มสแกนใหม่'
                 : 'โหลดตัวอ่านไม่สำเร็จ ตรวจเน็ตแล้วกดเริ่มสแกนใหม่'
             })
+          }
+          continue
+        }
+        if (scanModeRef.current === 'plastic') {
+          if (plasticReset !== resetEpoch.current) { plasticReset = resetEpoch.current; plasticArmed = true; plasticPrevious = ''; plasticEmpty = 0; plasticPass = 0 }
+          const mode = modeEpoch.current, reset = resetEpoch.current
+          const currentPlastic = () => active() && scanModeRef.current === 'plastic' && modeEpoch.current === mode && resetEpoch.current === reset
+          if (video.currentTime === plasticFrameTime) continue
+          plasticFrameTime = video.currentTime
+          try {
+            const labels = findPhotoLabels(cropLabel(video, guide))
+            plasticEmpty = plasticLabelExitFrames(plasticEmpty, labels.length > 0)
+            if (!labels.length) {
+              plasticPrevious = ''; plasticPass = 0
+              if (plasticEmpty >= 3) { plasticArmed = true; plasticWrong = '' }
+              setStatus(plasticArmed ? 'เล็งฉลากลังให้อยู่ในกรอบ' : 'เลื่อนไปลังถัดไป')
+              continue
+            }
+            const choices = labels.length * plasticDealerBounds.length
+            const index = plasticPass % (choices * 2)
+            const slot = index % choices
+            const raw = stickerRegion(labels[slot % labels.length], plasticDealerBounds[Math.floor(slot / labels.length)], 348)
+            const image = index >= choices ? contrastVariant(raw) ?? raw : raw
+            if (plasticArmed) setStatus('กำลังอ่าน…')
+            const { data } = await worker.recognize(image)
+            if (!currentPlastic()) continue
+            const code = parsePlasticDealer(data.text)
+            if (!code || !Number.isFinite(data.confidence) || data.confidence < ocrRetryThreshold) { plasticPrevious = ''; plasticPass = (index + 1) % (choices * 2); continue }
+            plasticPass = index
+            if (!plasticArmed && code === plasticLast) { plasticPrevious = ''; continue }
+            if ((!plasticArmed || data.confidence < 90) && plasticPrevious !== code) { plasticPrevious = code; setStatus('กำลังยืนยัน…'); continue }
+            plasticPrevious = ''
+            const h = hereRef.current
+            if (!h) continue
+            if (code !== h.dealerCode) {
+              if (plasticWrong !== code) { plasticWrong = code; signal('err'); setStatus(`✕ ลังของร้าน ${code} ไม่ใช่ร้านนี้ (${h.dealerCode})`) }
+              continue
+            }
+            const day = dateRef.current
+            const key = keyOf(code, 'PLASTIC-CASE')
+            const { loaded: ld, done: dn } = counts(infoRef.current, queueRef.current, day)
+            const need = ld.get(key) ?? 0, have = dn.get(key) ?? 0
+            plasticArmed = false; plasticLast = code; plasticEmpty = 0; plasticPass = 0
+            if (!need) { signal('err'); setStatus('✕ ร้านนี้ไม่มีลังในรายการขึ้นรถ'); continue }
+            if (have >= need) { signal('dup'); setStatus(`ลังครบแล้ว (${have}/${need})`); continue }
+            const row: DeliveryRow = { id: crypto.randomUUID(), route, date: day, dealerCode: code, partNo: 'PLASTIC-CASE', deliveredAt: new Date().toISOString(), checkinId: h.checkinId, synced: false }
+            const q = queueRef.current
+            writeQueue({ ...q, rows: [...q.rows, row] })
+            signal('ok')
+            setStatus(`✓ ส่งลังแล้ว ${code} (${have + 1}/${need}) · เลื่อนไปลังถัดไป`)
+            void syncNow()
+          } catch {
+            if (currentPlastic()) { plasticPrevious = ''; plasticEmpty = 0; setStatus('เล็งฉลากลังให้อยู่ในกรอบ') }
           }
           continue
         }
@@ -544,11 +617,11 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
         if (res.status === 401) { onSessionExpired(); return }
         if (res.ok) {
           await putPhoto({ ...p, status: 'sent', points: res.points, image: '' })
-          if (res.points > 0) { playSound('ok'); setQuestMsg(`ได้ +${res.points} แต้ม จากเควสถึงร้าน ${p.dealerCode}`) }
-          else setQuestMsg(`ส่งรูปร้าน ${p.dealerCode} แล้ว`)
+          if (res.points > 0) { playSound('ok'); try { navigator.vibrate?.([40, 60, 40]) } catch { /* not supported */ } toast(res.points, 'เควสสำเร็จ!') }
+          else toast(0, `ส่งรูปร้าน ${p.dealerCode} แล้ว`)
         } else if (res.status === 400 || res.status === 403) {
           await putPhoto({ ...p, status: 'refused', reason: res.error, image: '' })
-          setQuestMsg('ระบบไม่รับรูปนี้ ถ่ายใหม่ได้')
+          toast(0, 'ระบบไม่รับรูปนี้ ถ่ายใหม่ได้')
         } else if (res.status === 0) break
       }
     } catch { /* keep pending; retry later */ } finally {
@@ -559,7 +632,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   function openQuest() {
     if (!hereRef.current) return
     stopCamera()
-    setQuestMsg('')
+    setQuestPop('mini')
     setQuestOpen(true)
   }
   async function saveQuestPhoto(image: string) {
@@ -571,10 +644,11 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
       takenAt: new Date().toISOString(), ...(pos.ok ? { lat: pos.lat, lng: pos.lng, accuracy: Math.round(pos.accuracy) } : {}),
       image, status: 'pending', points: 0,
     }
-    try { await putPhoto(photo) } catch { setQuestMsg('บันทึกรูปในเครื่องไม่ได้'); setQuestOpen(false); return }
+    try { await putPhoto(photo) } catch { toast(0, 'บันทึกรูปในเครื่องไม่ได้'); setQuestOpen(false); return }
     setQuestOpen(false)
     playSound('ok')
-    setQuestMsg('บันทึกรูปแล้ว กำลังส่ง…')
+    setQuestPop('mini')
+    toast(0, 'บันทึกรูปแล้ว กำลังส่ง…')
     await loadQuest()
     void syncQuest()
   }
@@ -585,7 +659,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     setHere(null)
     setMode('home')
     setStatus('')
-    setQuestMsg('')
+    setQuestPop('')
     void syncNow().then(() => syncQuest())
   }
   // ---- View ----
@@ -643,19 +717,28 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             <span className="scanex-chip">{methodText[here.method]} · {thaiTime(here.at)}</span>
           </header>
           {d?.name && <p className="scanex-deliver__name">{d.name}</p>}
-          {!scanning && (() => {
+          {(() => {
             const shot = questPhotos.filter(p => p.dealerCode === here.dealerCode && p.quest === 'arrival' && p.status !== 'refused').sort((a, b) => b.takenAt.localeCompare(a.takenAt))[0]
             const state = !shot ? 'todo' : shot.status === 'pending' ? 'pending' : shot.points > 0 ? 'won' : 'sent'
-            return <div className={`scanex-quest is-${state}`}>
-              <span className="scanex-quest__icon" aria-hidden="true">📍</span>
-              <span className="scanex-quest__copy">
-                <strong>เควสถึงร้าน <b>+{questPoints.arrival} แต้ม</b></strong>
-                <small>{state === 'todo' ? 'ถ่ายหน้าทางเข้าร้าน' : state === 'pending' ? '✓ ถ่ายแล้ว · รอส่งรูป' : state === 'won' ? `✓ ได้ +${shot?.points} แต้ม` : '✓ ส่งรูปแล้ว'}</small>
-              </span>
-              {state === 'todo' && <button type="button" className="scanex-quest__btn" disabled={correcting || finishing || shopConfirm === 'saving'} onClick={openQuest}>ถ่ายรูป</button>}
-            </div>
+            return <>
+              {questPop === 'open' && state === 'todo' && !scanning && <div className="sx-quest-pop" role="dialog" aria-label="เควสใหม่">
+                <div className="sx-quest-pop__head"><span className="sx-quest-pop__tag">🎯 เควสใหม่!</span><span className="sx-quest-pop__reward">+{questPoints.arrival} แต้ม ⭐</span></div>
+                <strong className="sx-quest-pop__title">📍 ถ่ายหน้าทางเข้าร้าน</strong>
+                <small className="sx-quest-pop__hint">ให้เห็นป้ายร้าน {here.dealerCode}</small>
+                <div className="sx-quest-pop__actions">
+                  <button type="button" className="sx-quest-pop__go" disabled={correcting || finishing || shopConfirm === 'saving'} onClick={openQuest}>📷 ถ่ายเลย</button>
+                  <button type="button" className="sx-quest-pop__later" onClick={() => setQuestPop('mini')}>ไว้ทีหลัง</button>
+                </div>
+                <i className="sx-quest-pop__timer" aria-hidden="true" />
+              </div>}
+              {questPop !== '' && !(questPop === 'open' && state === 'todo') && !scanning && <button type="button" className={`sx-quest-badge is-${state}`} disabled={state !== 'todo'} onClick={() => setQuestPop('open')}>
+                {state === 'todo' ? `🎯 เควส +${questPoints.arrival}` : state === 'pending' ? '⏳ รอส่งรูป' : '✓ เควสสำเร็จ'}
+              </button>}
+            </>
           })()}
-          {questMsg && !scanning && <p className="scanex-quest__msg" role="status">{questMsg}</p>}
+          {questToast && <div className={`sx-quest-toast${questToast.points > 0 ? ' is-win' : ''}`} role="status" aria-live="polite">
+            {questToast.points > 0 ? <><span className="sx-quest-toast__stars" aria-hidden="true">✦ ✧ ✦</span><b>⭐ +{questToast.points} แต้ม!</b><small>{questToast.text}</small></> : <small>{questToast.text}</small>}
+          </div>}
           <div className="scanex-camera-mode" hidden={!scanning}>
             <div className="scanex-loading__stage scanex-camera-mode__stage">
               <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
@@ -664,12 +747,11 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
               {!shopDone && scanning && <div className="scanex-camera-mode__overlay"><ScanModeSelector value={scanMode} onChange={selectScanMode} disabled={correcting || finishing || !!similar || refocusing} /></div>}
             </div>
           </div>
-          {scanning && !shopDone && scanMode === 'plastic' && <small className="scanex-mode-selector__note" role="status">โหมดทดลอง ยังไม่บันทึกยอดลัง</small>}
-          {(scanning || status || shopDone) && <p className="scanex-load__status" role="status" aria-live="polite">{status || 'ร้านนี้ส่งครบแล้ว'}</p>}
+          {(scanning || status || shopDone) && <p className="scanex-load__status" role="status" aria-live="polite">{status || (shopDone ? 'ร้านนี้ส่งครบแล้ว' : '')}</p>}
           {scanning
             ? <div className="scanex-load__row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 3fr) minmax(0, 1fr)', gap: 4 }}>
                 <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, fontSize: 'clamp(10px, 3vw, 14px)', whiteSpace: 'nowrap', background: '#b91c1c', color: '#fff' }} onClick={stopCamera}>หยุดสแกน</button>
-                  <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#0284c7', color: '#fff' }} disabled={scanMode !== 'parts' || refocusing || correcting || finishing} onClick={() => void resetAndRefocus()}>{refocusing ? 'กำลังโฟกัส…' : 'ตรวจจับ'}</button>
+                  <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#0284c7', color: '#fff' }} disabled={refocusing || correcting || finishing} onClick={() => void resetAndRefocus()}>{refocusing ? 'กำลังโฟกัส…' : 'ตรวจจับ'}</button>
                 {<button disabled={!torchAvailable} type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#facc15', color: '#111827', fontSize: 'clamp(10px, 3vw, 14px)', whiteSpace: 'nowrap' }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>}
               </div>
             : !shopDone && <button type="button" onClick={() => void startCamera()} style={qrStyle}>
@@ -687,7 +769,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
           {shopRefused.length > 0 && <p className="scanex-load__msg">ระบบไม่รับ {shopRefused.length} รายการ: {shopRefused.map(r => `${r.partNo} (${rejectText[r.rejected ?? ''] ?? r.rejected})`).join(', ')}</p>}
           <ul className="scanex-deliver__parts">
             {(d?.parts ?? []).map(p => <li key={p.partNo} className={p.have >= p.need ? 'is-done' : ''}>
-              <span className="scanex-group__part scanex-dg__part">{p.partNo}</span>
+              <span className="scanex-group__part scanex-dg__part">{p.partNo === 'PLASTIC-CASE' ? 'ลังพลาสติก' : p.partNo}</span>
               <span className="scanex-group__count scanex-dg__count">{p.have}/{p.need}</span>
               <span className={p.have >= p.need ? 'scanex-tag is-ok' : 'scanex-tag is-wait'}>{p.have >= p.need ? 'ครบ' : `เหลือ ${p.need - p.have}`}</span>
             </li>)}

@@ -20,7 +20,7 @@ function loadRows(): TestRow[] {
 const cameraWidth = 1920
 const cameraHeight = 1080
 const guideMaxWidth = 1280
-function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
+export function cropLabel(video: HTMLVideoElement, guide: HTMLElement) {
   const v = video.getBoundingClientRect()
   const g = guide.getBoundingClientRect()
   // CSS uses object-fit: cover; invert its centered crop into camera pixels.
@@ -346,7 +346,7 @@ function findAnchorRegions(frame: HTMLCanvasElement): AnchorRead[] {
 }
 // Find the label in the guide crop and return straightened candidates (tilt and angle corrected).
 // Up to two guesses: see findLabelQuads.
-function findPhotoLabels(image: HTMLCanvasElement): HTMLCanvasElement[] {
+export function findPhotoLabels(image: HTMLCanvasElement): HTMLCanvasElement[] {
   const scale = Math.min(1, 420 / Math.max(image.width, image.height))
   const small = document.createElement('canvas')
   small.width = Math.max(1, Math.round(image.width * scale))
@@ -443,7 +443,7 @@ function anchorBoxesFor(label: HTMLCanvasElement) {
   return box ? anchoredBoxes(box) : null
 }
 // Coordinates relative to the complete, upright sticker, cropped to its edges.
-function stickerRegion(source: HTMLCanvasElement, bounds: readonly [number, number, number, number], minWidth: number) {
+export function stickerRegion(source: HTMLCanvasElement, bounds: readonly [number, number, number, number], minWidth: number) {
   const [left, top, right, bottom] = bounds
   const x = Math.round(source.width * left)
   const y = Math.round(source.height * top)
@@ -468,7 +468,7 @@ function dealerCodes(text: string) {
   return [...new Set(matches.map((code) => code.replace(/[ \t]/g, '')))]
 }
 // Keep the original crop untouched; only create a contrast variant on retry.
-function contrastVariant(source: HTMLCanvasElement): HTMLCanvasElement | null {
+export function contrastVariant(source: HTMLCanvasElement): HTMLCanvasElement | null {
   const canvas = document.createElement('canvas')
   canvas.width = source.width
   canvas.height = source.height
@@ -524,7 +524,7 @@ function parsePartLoose(text: string) {
   return found.length === 1 ? found[0] : ''
 }
 // Confidence is a retry signal, not proof that a code is correct.
-const ocrRetryThreshold = 75
+export const ocrRetryThreshold = 75
 const fastOcrThreshold = 95
 async function readOcrField(worker: Worker, crop: HTMLCanvasElement, parse: (text: string) => string, active: () => boolean) {
   const { data: first } = await worker.recognize(crop)
@@ -601,7 +601,7 @@ function loadScannerWorker<T>(create: () => Promise<T>, release: (worker: T) => 
   })
 }
 
-export default function LoadingScanner({ route, token, onBack, onSessionExpired }: { route: string; token: string; onBack: () => void; onSessionExpired: () => void }) {
+export default function LoadingScanner({ route, token, onBack, onNext, onSessionExpired }: { route: string; token: string; onBack: () => void; onNext?: () => void; onSessionExpired: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const guideRef = useRef<HTMLDivElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -1178,7 +1178,13 @@ export default function LoadingScanner({ route, token, onBack, onSessionExpired 
         <section role="status" aria-live="polite" style={{ flex: 1, display: 'grid', placeContent: 'center', justifyItems: 'center', gap: 14, textAlign: 'center' }}>
           <span aria-hidden="true" style={{ display: 'grid', placeItems: 'center', width: 'min(52vw, 220px)', aspectRatio: '1', borderRadius: '50%', background: 'rgba(34, 197, 94, .16)', border: '6px solid #22c55e', color: '#22c55e', fontSize: 'min(34vw, 140px)', fontWeight: 900, lineHeight: 1 }}>✓</span>
           <strong style={{ color: '#4ade80', fontSize: 'clamp(2rem, 10vw, 3rem)', lineHeight: 1.2 }}>ยืนยันแล้ว</strong>
+          {trip && <span style={{ fontSize: '1.05rem', fontWeight: 700 }}>ขึ้นรถทั้งหมด {trip.items.length} ชิ้น · {new Set(trip.items.map(i => i.dealerCode)).size} ร้าน</span>}
         </section>
+        {/* V26.1: go straight to the delivery menu of the same Route. */}
+        <footer className="scanex-load__foot" style={{ display: 'grid', gap: 10 }}>
+          {onNext && <button type="button" className="scanex-load__confirm" style={{ minHeight: 58, fontSize: '1.1rem' }} onClick={onNext}>🚚 ถัดไป: สแกนส่งอะไหล่ ›</button>}
+          <button type="button" className="scanex-load__ghost" onClick={onBack}>กลับหน้าหลัก</button>
+        </footer>
       </main>
     )
   }

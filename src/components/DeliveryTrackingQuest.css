@@ -1,0 +1,6 @@
+/* V26.2 report: quest photo thumbnails in the dealer detail. */
+.sx-track__qgrid { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin-top: 6px; }
+.sx-track__qthumb { display: grid; gap: 4px; padding: 0; border: 1px solid #cbd5e180; border-radius: 10px; overflow: hidden; background: #0f172a10; color: inherit; text-align: left; cursor: pointer; }
+.sx-track__qthumb img, .sx-track__qload { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; display: grid; place-items: center; font-size: .75rem; background: #64748b30; }
+.sx-track__qthumb small { padding: 0 6px 6px; font-size: .72rem; line-height: 1.25; overflow-wrap: anywhere; }
+.sx-track__qnone { grid-column: 1 / -1; margin: 4px 0 0; }

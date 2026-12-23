@@ -119,7 +119,7 @@ function deliveryReply(data) {
     dealers, completed: data?.completed === true, awarded: data?.awarded === true,
   }
 }
-const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync', '/api/delivery-finish', '/api/delivery-tracking', '/api/quest-photo', '/api/quest-list', '/api/quest-image'])
+const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync', '/api/delivery-finish', '/api/delivery-tracking', '/api/quest-photo', '/api/quest-list', '/api/quest-image', '/api/admin'])
 let active = 0
 createServer(async (req, res) => {
   const send = (status, data) => {
@@ -208,6 +208,16 @@ createServer(async (req, res) => {
       if (data?.error === 'reset_pending') return send(409, { error: 'reset_pending' })
       if (data?.error === 'busy_retry') return send(503, { error: 'busy_retry' })
       return send(502, { error: 'change_not_confirmed' })
+    }
+    if (req.url === '/api/admin') {
+      if (!session?.sub) return send(401, { error: 'unauthorized' })
+      const { op, target, name, phone, password, enabled, amount, reason, requestId, reference } = body ?? {}
+      if (!['access','list','detail','create','update','deduct','restore'].includes(op)) return send(400, { error: 'invalid_admin_request' })
+      const data = await callGas({ action: 'admin_v27', employeeId: session.sub, op, target, name, phone, password, enabled, amount, reason, requestId, reference })
+      if (data?.ok === true) return send(200, data)
+      const code = data?.error
+      const allowed = { forbidden:403, invalid_admin_request:400, not_found:404, conflict:409, already_restored:409, busy_retry:503 }
+      return send(Object.hasOwn(allowed, code) ? allowed[code] : 502, { error: Object.hasOwn(allowed, code) ? code : 'admin_unavailable' })
     }
     if (req.url === '/api/me') {
       const data = await callGas({ action: 'points', employeeId: session.sub })

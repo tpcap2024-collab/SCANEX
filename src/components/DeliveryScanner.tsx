@@ -8,7 +8,7 @@ import './DealerGroup.css'
 import './DeliveryHome.css'
 import DealerQrScanner from './DealerQrScanner'
 import QuestCamera from './QuestCamera'
-import { listPhotos, prunePhotos, putPhoto, questPoints, uploadPhoto, type QuestPhoto } from '../questPhoto'
+import { listPhotos, prunePhotos, putPhoto, questHint, questNeedsCount, questPoints, questTitle, questUnit, uploadPhoto, type QuestKind, type QuestPhoto } from '../questPhoto'
 import { contrastVariant, cropLabel, findPhotoLabels, ocrRetryThreshold, stickerRegion } from './LoadingScanner'
 import { parsePlasticDealer, plasticDealerBounds, plasticLabelExitFrames } from '../plasticOcr'
 import { cameraError, cameraHeight, cameraWidth, createOcrWorker, startLabelExitMonitor, readFrame, releaseWorker, type Reading } from '../ocr'
@@ -109,8 +109,10 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   // Shop confirmation: 'saving' while sending, 'done' when the sheet has every piece of this dealer.
   const [shopConfirm, setShopConfirm] = useState<'' | 'saving' | 'done'>('')
   // V26.0 quest: arrival photo of the dealer entrance.
-  const [questOpen, setQuestOpen] = useState(false)
+  const [questKind, setQuestKind] = useState<QuestKind | null>(null)
   const [questPhotos, setQuestPhotos] = useState<QuestPhoto[]>([])
+  // V26.2: photo being uploaded right now (for the upload status chip).
+  const [uploadingId, setUploadingId] = useState('')
   // V26.1: quest pop-up ('open' card / 'mini' badge) and reward toast.
   const [questPop, setQuestPop] = useState<'' | 'open' | 'mini'>('')
   const [questToast, setQuestToast] = useState<{ id: number; points: number; text: string } | null>(null)
@@ -126,6 +128,16 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   }, [questToast])
   function toast(points: number, text: string) { setQuestToast({ id: Date.now(), points, text }) }
   const questBusy = useRef(false)
+  // V26.2: keep retrying waiting photos every 20 s and as soon as the phone is back online.
+  const hasPendingPhoto = questPhotos.some(p => p.status === 'pending')
+  useEffect(() => {
+    if (!hasPendingPhoto) return
+    const retry = () => { if (navigator.onLine) void syncQuest() }
+    const t = window.setInterval(retry, 20000)
+    window.addEventListener('online', retry)
+    return () => { window.clearInterval(t); window.removeEventListener('online', retry) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasPendingPhoto, date])
   // Refs read by the scan loop and the background sync.
   const infoRef = useRef(info); infoRef.current = info
   const queueRef = useRef(queue)
@@ -611,9 +623,13 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
         if (p.status !== 'pending' || !aliveRef.current) continue
         if (!queueRef.current.checkins.some(c => c.id === p.checkinId && c.synced)) {
           await syncNow()
-          if (!queueRef.current.checkins.some(c => c.id === p.checkinId && c.synced)) continue
+          if (!queueRef.current.checkins.some(c => c.id === p.checkinId && c.synced)) {
+            if (p.reason !== 'checkin_pending') await putPhoto({ ...p, reason: 'checkin_pending' })
+            continue
+          }
         }
-        const res = await uploadPhoto(token, p)
+        setUploadingId(p.id)
+        const res = await uploadPhoto(token, p).finally(() => { if (aliveRef.current) setUploadingId('') })
         if (res.status === 401) { onSessionExpired(); return }
         if (res.ok) {
           await putPhoto({ ...p, status: 'sent', points: res.points, image: '' })
@@ -622,33 +638,38 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
         } else if (res.status === 400 || res.status === 403) {
           await putPhoto({ ...p, status: 'refused', reason: res.error, image: '' })
           toast(0, 'ระบบไม่รับรูปนี้ ถ่ายใหม่ได้')
-        } else if (res.status === 0) break
+        } else {
+          // Still waiting: remember why, so the screen can say it.
+          await putPhoto({ ...p, reason: res.status === 0 ? 'offline' : res.error || 'server' })
+          if (res.status === 0) break
+        }
       }
     } catch { /* keep pending; retry later */ } finally {
       questBusy.current = false
       await loadQuest()
     }
   }
-  function openQuest() {
+  function openQuest(kind: QuestKind = 'arrival') {
     if (!hereRef.current) return
     stopCamera()
-    setQuestPop('mini')
-    setQuestOpen(true)
+    if (kind === 'arrival') setQuestPop('mini')
+    setQuestKind(kind)
   }
-  async function saveQuestPhoto(image: string) {
-    const h = hereRef.current
-    if (!h) { setQuestOpen(false); return }
+  async function saveQuestPhoto(image: string, count?: number) {
+    const h = hereRef.current, kind = questKind
+    if (!h || !kind) { setQuestKind(null); return }
     const pos = await getPosition(8000)
     const photo: QuestPhoto = {
-      id: crypto.randomUUID(), route, date: dateRef.current, dealerCode: h.dealerCode, quest: 'arrival', checkinId: h.checkinId,
+      id: crypto.randomUUID(), route, date: dateRef.current, dealerCode: h.dealerCode, quest: kind, checkinId: h.checkinId,
       takenAt: new Date().toISOString(), ...(pos.ok ? { lat: pos.lat, lng: pos.lng, accuracy: Math.round(pos.accuracy) } : {}),
+      ...(questNeedsCount(kind) && count ? { count } : {}),
       image, status: 'pending', points: 0,
     }
-    try { await putPhoto(photo) } catch { toast(0, 'บันทึกรูปในเครื่องไม่ได้'); setQuestOpen(false); return }
-    setQuestOpen(false)
+    try { await putPhoto(photo) } catch { toast(0, 'บันทึกรูปในเครื่องไม่ได้'); setQuestKind(null); return }
+    setQuestKind(null)
     playSound('ok')
-    setQuestPop('mini')
-    toast(0, 'บันทึกรูปแล้ว กำลังส่ง…')
+    if (kind === 'arrival') setQuestPop('mini')
+    toast(0, 'บันทึกรูปแล้ว กำลังอัปโหลด…')
     await loadQuest()
     void syncQuest()
   }
@@ -697,9 +718,23 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   if (mode === 'qr') {
     return <DealerQrScanner allowed={dealers.filter(d => d.need > 0).map(d => d.dealerCode)} onCancel={() => setMode('home')} onFound={onQrFound} />
   }
-  if (questOpen && mode === 'scan' && here) {
-    return <QuestCamera title={`เควสถึงร้าน ${here.dealerCode}`} hint="ถ่ายหน้าทางเข้าร้านให้เห็นป้ายร้าน" onCancel={() => setQuestOpen(false)} onCapture={saveQuestPhoto} />
+  if (questKind && mode === 'scan' && here) {
+    const dn = dealers.find(x => x.dealerCode === here.dealerCode)?.name ?? ''
+    return <QuestCamera title={`เควส${questTitle[questKind]} ${here.dealerCode}`} hint={questHint[questKind]}
+      stamp={[`SCANEX · ${questTitle[questKind]}`, `${here.dealerCode}${dn ? ` ${dn}` : ''}`, `Route ${route}`]}
+      countLabel={questNeedsCount(questKind) ? 'จำนวน' : undefined} countUnit={questUnit[questKind]}
+      onCancel={() => setQuestKind(null)} onCapture={saveQuestPhoto} />
   }
+  // V26.2 upload status of one quest photo.
+  const reasonText: Record<string, string> = { offline: 'ไม่มีอินเทอร์เน็ต จะส่งให้อัตโนมัติ', checkin_pending: 'รอส่งเช็กอินร้านก่อน', not_confirmed: 'เที่ยวยังไม่ยืนยันขึ้นรถ',
+    busy_retry: 'ระบบไม่ว่าง จะลองใหม่', server: 'เซิร์ฟเวอร์ไม่ตอบ จะลองใหม่', not_allowed: 'นอกเวลา/ไม่ตรงร้าน', invalid_photo: 'รูปไม่ถูกต้อง' }
+  function photoStatus(p: QuestPhoto) {
+    if (p.id === uploadingId) return { cls: 'is-up', text: '⬆️ กำลังอัปโหลด…' }
+    if (p.status === 'sent') return { cls: 'is-ok', text: p.points > 0 ? `✓ อัปโหลดแล้ว +${p.points}` : '✓ อัปโหลดแล้ว' }
+    if (p.status === 'refused') return { cls: 'is-bad', text: `✕ ระบบไม่รับ${p.reason && reasonText[p.reason] ? ` · ${reasonText[p.reason]}` : ''}` }
+    return { cls: 'is-wait', text: `⏳ รออัปโหลด${p.reason ? ` · ${reasonText[p.reason] ?? 'จะลองใหม่'}` : ''}` }
+  }
+  const latestShot = (dealerCode: string, kind: QuestKind) => questPhotos.filter(p => p.dealerCode === dealerCode && p.quest === kind && p.status !== 'refused').sort((a, b) => b.takenAt.localeCompare(a.takenAt))[0]
   const flashStyle = flash === 'ok' ? { background: 'rgba(22,163,74,.55)', color: '#fff' }
     : flash === 'dup' ? { background: 'rgba(234,138,22,.55)', color: '#fff' }
       : flash === 'err' ? { background: 'rgba(220,38,38,.55)', color: '#fff' }
@@ -720,19 +755,20 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
           {(() => {
             const shot = questPhotos.filter(p => p.dealerCode === here.dealerCode && p.quest === 'arrival' && p.status !== 'refused').sort((a, b) => b.takenAt.localeCompare(a.takenAt))[0]
             const state = !shot ? 'todo' : shot.status === 'pending' ? 'pending' : shot.points > 0 ? 'won' : 'sent'
+            const uploading = shot?.id === uploadingId
             return <>
               {questPop === 'open' && state === 'todo' && !scanning && <div className="sx-quest-pop" role="dialog" aria-label="เควสใหม่">
                 <div className="sx-quest-pop__head"><span className="sx-quest-pop__tag">🎯 เควสใหม่!</span><span className="sx-quest-pop__reward">+{questPoints.arrival} แต้ม ⭐</span></div>
                 <strong className="sx-quest-pop__title">📍 ถ่ายหน้าทางเข้าร้าน</strong>
                 <small className="sx-quest-pop__hint">ให้เห็นป้ายร้าน {here.dealerCode}</small>
                 <div className="sx-quest-pop__actions">
-                  <button type="button" className="sx-quest-pop__go" disabled={correcting || finishing || shopConfirm === 'saving'} onClick={openQuest}>📷 ถ่ายเลย</button>
+                  <button type="button" className="sx-quest-pop__go" disabled={correcting || finishing || shopConfirm === 'saving'} onClick={() => openQuest('arrival')}>📷 ถ่ายเลย</button>
                   <button type="button" className="sx-quest-pop__later" onClick={() => setQuestPop('mini')}>ไว้ทีหลัง</button>
                 </div>
                 <i className="sx-quest-pop__timer" aria-hidden="true" />
               </div>}
               {questPop !== '' && !(questPop === 'open' && state === 'todo') && !scanning && <button type="button" className={`sx-quest-badge is-${state}`} disabled={state !== 'todo'} onClick={() => setQuestPop('open')}>
-                {state === 'todo' ? `🎯 เควส +${questPoints.arrival}` : state === 'pending' ? '⏳ รอส่งรูป' : '✓ เควสสำเร็จ'}
+                {state === 'todo' ? `🎯 เควส +${questPoints.arrival}` : state === 'pending' ? (uploading ? '⬆️ กำลังอัปโหลด…' : '⏳ รออัปโหลด') : '✓ อัปโหลดแล้ว'}
               </button>}
             </>
           })()}
@@ -767,6 +803,17 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
           </p>
           <div className="scanex-deliver__bar" aria-hidden="true"><span style={{ width: `${d && d.need ? Math.round(d.have * 100 / d.need) : 0}%` }} /></div>
           {shopRefused.length > 0 && <p className="scanex-load__msg">ระบบไม่รับ {shopRefused.length} รายการ: {shopRefused.map(r => `${r.partNo} (${rejectText[r.rejected ?? ''] ?? r.rejected})`).join(', ')}</p>}
+          {(() => {
+            const shots = questPhotos.filter(p => p.dealerCode === here.dealerCode).sort((a, b) => b.takenAt.localeCompare(a.takenAt))
+            if (!shots.length) return null
+            return <ul className="sx-qlist" aria-label="รูปเควสของร้านนี้">
+              {shots.map(p => { const st = photoStatus(p); return <li key={p.id}>
+                <span className="sx-qlist__name">📷 {questTitle[p.quest] ?? p.quest}{p.count ? ` · ${p.count} ${questUnit[p.quest] ?? ''}` : ''}<small>{thaiTime(p.takenAt)}</small></span>
+                <span className={`sx-qlist__st ${st.cls}`}>{st.text}</span>
+                {p.status === 'pending' && p.id !== uploadingId && <button type="button" className="sx-qlist__retry" onClick={() => void syncQuest()}>ส่งอีกครั้ง</button>}
+              </li> })}
+            </ul>
+          })()}
           <ul className="scanex-deliver__parts">
             {(d?.parts ?? []).map(p => <li key={p.partNo} className={p.have >= p.need ? 'is-done' : ''}>
               <span className="scanex-group__part scanex-dg__part">{p.partNo === 'PLASTIC-CASE' ? 'ลังพลาสติก' : p.partNo}</span>
@@ -793,10 +840,25 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             </div>
           </div>}
 {shopConfirm === 'done' && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-shop-done" style={{ background: '#0a1424' }}>
-          <div style={{ display: 'grid', justifyItems: 'center', gap: 14, width: 'min(100%, 420px)', textAlign: 'center' }}>
+          <div style={{ display: 'grid', justifyItems: 'center', gap: 12, width: 'min(100%, 420px)', textAlign: 'center', maxHeight: '94dvh', overflowY: 'auto' }}>
             <DoneMark />
             <strong id="scanex-shop-done" style={doneText}>ส่งครบแล้ว</strong>
             <span style={{ fontSize: '1.2rem', fontWeight: 700 }}>{here.dealerCode}{d?.name ? ` · ${d.name}` : ''}</span>
+            <div className="sx-qleave" role="group" aria-label="เควสก่อนออกจากร้าน">
+              <div className="sx-qleave__head"><span className="sx-quest-pop__tag">🎯 เควสก่อนออกจากร้าน</span><small>ถ้าไม่มีข้ามได้</small></div>
+              {(['unloaded', 'claim', 'empty_case'] as QuestKind[]).map(kind => {
+                const shot = latestShot(here.dealerCode, kind)
+                const st = shot ? photoStatus(shot) : null
+                return <div key={kind} className={`sx-qleave__item${shot ? ' is-shot' : ''}`}>
+                  <span className="sx-qleave__copy">
+                    <b>{kind === 'unloaded' ? '📦' : kind === 'claim' ? '🔧' : '🗃️'} {questTitle[kind]}</b>
+                    {st ? <small className={`sx-qlist__st ${st.cls}`}>{shot?.count ? `${shot.count} ${questUnit[kind] ?? ''} · ` : ''}{st.text}</small>
+                      : <small>{kind === 'unloaded' ? 'ถ่ายกองอะไหล่ที่ลงไว้' : `ถ่ายรูป + ระบุจำนวน${questUnit[kind] ?? ''}`}</small>}
+                  </span>
+                  <button type="button" className="sx-qleave__go" onClick={() => openQuest(kind)}>{shot ? 'ถ่ายใหม่' : `📷 +${questPoints[kind]}`}</button>
+                </div>
+              })}
+            </div>
             <button type="button" className="scanex-load__confirm" style={{ width: '100%', marginTop: 12, ...(allDone ? backButtonStyle : {}) }} onClick={leaveDealer}>{readyFinish || allDone ? 'กลับหน้ารวม' : 'ไปร้านถัดไป'}</button>
           </div>
         </div>}

@@ -18,7 +18,7 @@ function loadTheme(): Theme {
   catch { return 'dark' }
 }
 type View = 'home' | 'route' | 'load' | 'deliver' | 'list' | 'tracking'
-type Points = { total: number; trips: number; recent: { tripKey: string; points: number; awardedAt: string }[] }
+type Points = { total: number; trips: number; recent: { tripKey: string; points: number; awardedAt: string; note?: string }[] }
 const loginErrors: Record<string, string> = {
   invalid_login: 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง',
   locked: 'ใส่รหัสผิดหลายครั้ง กรุณารอ 15 นาทีแล้วลองใหม่',
@@ -53,15 +53,38 @@ function StatusMark({ done }: { done: boolean }) {
 function PointsHistory({ points, error, onBack, theme }: { theme: Theme; points: Points | null; error: string; onBack: () => void }) {
   const time = (value: string) => Date.parse(value) || 0
   const recent = [...(points?.recent ?? [])].sort((a, b) => time(b.awardedAt) - time(a.awardedAt) || b.tripKey.localeCompare(a.tripKey))
+  // V26.3: group by the day the points were given, and say where each point came from.
+  const dayOf = (at: string) => { const t = time(at); return t ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' }).format(t) : '' }
+  const clockOf = (at: string) => { const t = time(at); return t ? new Intl.DateTimeFormat('th-TH', { timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit', hour12: false }).format(t) + ' น.' : '' }
+  const questText: Record<string, string> = { arrival: 'เควสหน้าร้าน', unloaded: 'เควสอะไหล่ที่ลงไว้', claim: 'เควสอะไหล่เคลมคืน', empty_case: 'เควสลังเปล่าส่งคืน' }
+  const reason = (note = '') => {
+    if (!note || note === 'trip_delivered') return '🚚 ส่งครบทั้งเที่ยว'
+    const m = /^quest_([a-z_]+):(.*)$/.exec(note)
+    return m ? `📷 ${questText[m[1]] ?? 'เควส'}${m[2] ? ` ${m[2]}` : ''}` : note
+  }
+  const groups: { day: string; sum: number; rows: typeof recent }[] = []
+  for (const r of recent) {
+    const day = dayOf(r.awardedAt)
+    const g = groups[groups.length - 1]
+    if (g && g.day === day) { g.rows.push(r); g.sum += r.points } else groups.push({ day, sum: r.points, rows: [r] })
+  }
   return <main className="scanex-home" data-scanex-theme={theme} lang="th">
     <header className="scanex-user" style={{ flexWrap: 'wrap', justifyContent: 'flex-start', gap: 12 }}>
       <button data-scanex-back="true" aria-label="กลับ" type="button" className="scanex-ghost scanex-back-icon" autoFocus onClick={onBack}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></button>
       <h1 style={{ margin: 0, fontSize: '1.2rem' }}>ประวัติสะสมแต้ม</h1>
     </header>
     <section className="scanex-points" aria-live="polite">
-      {recent.length > 0 ? <ul className="scanex-points__list">
-        {recent.map((r, i) => <li key={`${r.tripKey}-${i}`}><span>{tripLabel(r.tripKey)}</span><b>+{r.points.toLocaleString('th-TH')}</b></li>)}
-      </ul> : <p>{points ? 'ยังไม่มีประวัติสะสมแต้ม' : error || 'กำลังโหลด…'}</p>}
+      {points && <p className="scanex-points__big" style={{ margin: '0 0 4px' }}>{points.total.toLocaleString('th-TH')} <small style={{ fontSize: '1rem' }}>แต้ม</small></p>}
+      {recent.length > 0 ? groups.map(g => <div key={g.day || 'x'} style={{ marginTop: 12, textAlign: 'start' }}>
+        <h2 style={{ display: 'flex', justifyContent: 'space-between', margin: '0 0 6px', fontSize: '1.05rem' }}><span>{g.day ? thaiDate(g.day) : '–'}</span><span style={{ color: '#fbbf24' }}>+{g.sum.toLocaleString('th-TH')}</span></h2>
+        <ul className="scanex-points__list">
+          {g.rows.map((r, i) => <li key={`${r.tripKey}-${r.awardedAt}-${i}`}>
+            <span style={{ display: 'grid', gap: 2 }}><span style={{ fontWeight: 700 }}>{reason(r.note)}</span><small style={{ opacity: .75 }}>{tripLabel(r.tripKey)}{clockOf(r.awardedAt) ? ` · ${clockOf(r.awardedAt)}` : ''}</small></span>
+            <b>+{r.points.toLocaleString('th-TH')}</b>
+          </li>)}
+        </ul>
+      </div>) : <p>{points ? 'ยังไม่มีประวัติสะสมแต้ม' : error || 'กำลังโหลด…'}</p>}
+      {recent.length > 0 && <p style={{ opacity: .7, fontSize: '.9rem' }}>แสดงย้อนหลัง {recent.length} รายการล่าสุด</p>}
     </section>
   </main>
 }
@@ -212,7 +235,7 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
             if (!alive) return
             if (status === 401) { alive = false; onExpired(); return }
             if (status === 200 && typeof data.total === 'number' && Number.isFinite(data.total) && typeof data.trips === 'number' && Number.isFinite(data.trips) && Array.isArray(data.recent)) {
-              const recent = data.recent.filter((r): r is Points['recent'][number] => Boolean(r) && typeof r.tripKey === 'string' && typeof r.points === 'number' && typeof r.awardedAt === 'string')
+              const recent = data.recent.filter((r): r is Points['recent'][number] => Boolean(r) && typeof r.tripKey === 'string' && typeof r.points === 'number' && typeof r.awardedAt === 'string' && (r.note === undefined || typeof r.note === 'string'))
               const value = { total: data.total, trips: data.trips, recent }
               writeHome(pk, value); pointsAt = Date.now(); setPoints(value); setPointsError('')
             } else setPointsError('โหลดแต้มไม่สำเร็จ')
@@ -349,7 +372,9 @@ function App() {
         }
       } else {
         // V25.1: Android Back = the page's own Back button (same camera/sync cleanup).
-        const button = [...document.querySelectorAll<HTMLButtonElement>('[data-scanex-back="true"]')].find(b => b.offsetParent !== null)
+        // V26.3: an open viewer/dialog closes first (its button is marked data-scanex-back="modal").
+        const visible = (selector: string) => [...document.querySelectorAll<HTMLButtonElement>(selector)].find(b => b.offsetParent !== null || b.getClientRects().length > 0)
+        const button = visible('[data-scanex-back="modal"]') ?? visible('[data-scanex-back="true"]')
         if (button) { if (!button.disabled) button.click() }
         else if (current !== 'home') goHomeRef.current()
       }

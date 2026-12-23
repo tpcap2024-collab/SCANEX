@@ -119,7 +119,7 @@ function deliveryReply(data) {
     dealers, completed: data?.completed === true, awarded: data?.awarded === true,
   }
 }
-const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync', '/api/delivery-finish', '/api/delivery-tracking', '/api/quest-photo', '/api/quest-list', '/api/quest-image', '/api/admin'])
+const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync', '/api/delivery-finish', '/api/delivery-tracking', '/api/quest-photo', '/api/quest-list', '/api/quest-image', '/api/admin', '/api/my-photo'])
 let active = 0
 createServer(async (req, res) => {
   const send = (status, data) => {
@@ -143,7 +143,7 @@ createServer(async (req, res) => {
   active++
   try {
     // V26.0: only the quest photo route accepts a larger body (one JPEG).
-    const { body, tooLarge, invalid } = await readBody(req, req.url === '/api/quest-photo' ? 900000 : 65536)
+    const { body, tooLarge, invalid } = await readBody(req, req.url === '/api/quest-photo' ? 900000 : req.url === '/api/admin' ? 400000 : 65536)
     if (tooLarge) return send(413, { error: 'body_too_large' })
     if (invalid) return send(400, { error: 'invalid_json' })
     if (req.url === '/api/login') {
@@ -211,13 +211,30 @@ createServer(async (req, res) => {
     }
     if (req.url === '/api/admin') {
       if (!session?.sub) return send(401, { error: 'unauthorized' })
-      const { op, target, name, phone, password, enabled, amount, reason, requestId, reference } = body ?? {}
-      if (!['access','list','detail','create','update','deduct','restore'].includes(op)) return send(400, { error: 'invalid_admin_request' })
-      const data = await callGas({ action: 'admin_v27', employeeId: session.sub, op, target, name, phone, password, enabled, amount, reason, requestId, reference })
-      if (data?.ok === true) return send(200, data)
+      const { op, target, name, phone, password, enabled, amount, reason, requestId, reference, image } = body ?? {}
+      if (!['access','list','detail','create','update','deduct','restore','photo_get','photo_set','photo_clear'].includes(op)) return send(400, { error: 'invalid_admin_request' })
+      // V27.1: a driver photo is a small JPEG (base64), checked here and again in Apps Script.
+      if (op === 'photo_set' && (typeof image !== 'string' || image.length > 300000 || !image.startsWith('/9j/') || !/^[A-Za-z0-9+/]+=*$/.test(image))) return send(400, { error: 'invalid_admin_request' })
+      if (op !== 'photo_set' && image !== undefined) return send(400, { error: 'invalid_admin_request' })
+      const data = await callGas({ action: 'admin_v27', employeeId: session.sub, op, target, name, phone, password, enabled, amount, reason, requestId, reference, ...(op === 'photo_set' ? { image } : {}) })
+      if (data?.ok === true) {
+        if (op === 'photo_get' && (typeof data.image !== 'string' || data.image.length > 300000 || (data.image && !data.image.startsWith('/9j/')))) return send(502, { error: 'admin_unavailable' })
+        return send(200, data)
+      }
       const code = data?.error
       const allowed = { forbidden:403, invalid_admin_request:400, not_found:404, conflict:409, already_restored:409, busy_retry:503 }
       return send(Object.hasOwn(allowed, code) ? allowed[code] : 502, { error: Object.hasOwn(allowed, code) ? code : 'admin_unavailable' })
+    }
+    // V27.1: the signed-in user's own profile photo (read-only).
+    if (req.url === '/api/my-photo') {
+      if (!session?.sub) return send(401, { error: 'unauthorized' })
+      const data = await callGas({ action: 'my_photo', employeeId: session.sub })
+      if (data?.ok !== true) {
+        if (data?.error === 'user_inactive') return send(401, { error: 'user_inactive' })
+        return send(404, { error: 'not_found' })
+      }
+      if (typeof data.image !== 'string' || data.image.length > 300000 || (data.image && !data.image.startsWith('/9j/'))) return send(502, { error: 'invalid_response' })
+      return send(200, { ok: true, image: data.image, photoAt: typeof data.photoAt === 'string' ? data.photoAt : '' })
     }
     if (req.url === '/api/me') {
       const data = await callGas({ action: 'points', employeeId: session.sub })

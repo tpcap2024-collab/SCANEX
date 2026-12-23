@@ -106,6 +106,8 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
   }
 
   return <main className="sx-track" lang="th">
+    {/* V26.3: header + status steps pinned together while scrolling. */}
+    <div className="sx-track__pin">
     <header className="sx-track__head">
       <button type="button" data-scanex-back="true" className="sx-track__back scanex-back-icon" onClick={onBack} aria-label="กลับ"><Icon d={icons.back} /></button>
       <div><h1>ติดตามการจัดส่ง</h1><p>{route} · {thaiDate(date)}</p></div>
@@ -124,6 +126,7 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
       })}
       <i className="sx-track__line"><i style={{ width: step >= 3 ? '100%' : step === 2 ? '50%' : '0%' }} /></i>
     </section>
+    </div>
 
     <section className="sx-track__card sx-track__driver">
       <span className="sx-track__avatar"><Icon d={icons.user} /></span>
@@ -197,7 +200,7 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
         <button type="button" disabled={photos.index === 0} onClick={() => setPhotos({ ...photos, index: photos.index - 1 })}>‹</button>
         <span>{photos.index + 1}/{photos.list.length}</span>
         <button type="button" disabled={photos.index >= photos.list.length - 1} onClick={() => setPhotos({ ...photos, index: photos.index + 1 })}>›</button>
-        <button type="button" onClick={() => setPhotos(null)}>ปิด</button>
+        <button type="button" data-scanex-back="modal" onClick={() => setPhotos(null)}>ปิด</button>
       </div>
     </div>}
     {viewer && (() => {
@@ -208,7 +211,7 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
           <button type="button" disabled={viewer.index === 0} onClick={() => setViewer({ ...viewer, index: viewer.index - 1 })}>‹</button>
           <span>{questLabel(q)} · {viewer.index + 1}/{viewer.list.length}</span>
           <button type="button" disabled={viewer.index >= viewer.list.length - 1} onClick={() => setViewer({ ...viewer, index: viewer.index + 1 })}>›</button>
-          <button type="button" onClick={() => setViewer(null)}>ปิด</button>
+          <button type="button" data-scanex-back="modal" onClick={() => setViewer(null)}>ปิด</button>
         </div>
       </div>
     })()}

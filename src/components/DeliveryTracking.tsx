@@ -140,6 +140,7 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
               <span className="sx-track__badge">{st === 'done' ? (minutes(s.checkinAt, s.lastDeliveredAt) || 'ส่งครบ') : st === 'active' ? 'กำลังส่ง' : 'รอส่ง'}</span>
             </button>
             <small>{st === 'wait' && !s.delivered ? `รอส่ง ${s.loaded} ชิ้น` : `ส่งแล้ว ${s.delivered}/${s.loaded} ชิ้น`}{s.plasticLoaded ? ` · ลัง ${s.plasticDelivered}/${s.plasticLoaded}` : ''}</small>
+            {(s.checkinAt || s.lastDeliveredAt) && <small className="sx-track__inout">เข้า {s.checkinAt ? clock(s.checkinAt) : '--:--'} · ออก {st === 'done' && s.lastDeliveredAt ? clock(s.lastDeliveredAt) : '--:--'}{st === 'done' && minutes(s.checkinAt, s.lastDeliveredAt) ? ` · ${minutes(s.checkinAt, s.lastDeliveredAt)}` : ''}</small>}
             {expanded && <div className="sx-track__detail">
               <div><span>เข้าร้าน</span><b>{s.checkinAt ? clock(s.checkinAt) : '--:--'}</b></div>
               <div><span>สแกนชิ้นสุดท้าย</span><b>{s.lastDeliveredAt ? clock(s.lastDeliveredAt) : '--:--'}</b></div>

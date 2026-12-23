@@ -19,6 +19,8 @@ export default function QuestCamera({ title, hint, stamp, countLabel, countUnit,
   const [busy, setBusy] = useState(false)
   const [count, setCount] = useState(countLabel ? 1 : 0)
   const [now, setNow] = useState(() => stampTime())
+  // V26.3: preview box takes the real camera ratio, so the screen shows the whole photo that will be saved.
+  const [ratio, setRatio] = useState('3 / 4')
   const onCancelRef = useRef(onCancel); onCancelRef.current = onCancel
   useEffect(() => {
     const t = window.setInterval(() => setNow(stampTime()), 1000)
@@ -35,6 +37,8 @@ export default function QuestCamera({ title, hint, stamp, countLabel, countUnit,
         streamRef.current = stream
         videoRef.current.srcObject = stream
         try { await videoRef.current.play() } catch { /* autoplay muted */ }
+        const v = videoRef.current
+        if (alive && v && v.videoWidth && v.videoHeight) setRatio(`${v.videoWidth} / ${v.videoHeight}`)
         if (alive) { setReady(true); setStatus(hint) }
       } catch { if (alive) setStatus('เปิดกล้องไม่สำเร็จ ตรวจสิทธิ์ Camera แล้วลองใหม่') }
     })()
@@ -64,8 +68,9 @@ export default function QuestCamera({ title, hint, stamp, countLabel, countUnit,
           <button data-scanex-back="true" aria-label="กลับ" type="button" className="scanex-load__back scanex-back-icon" disabled={busy} onClick={onCancel}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></button>
           <h1>{title}</h1>
         </header>
-        <div className="scanex-loading__stage sx-qcam__stage">
-          <video ref={videoRef} autoPlay muted playsInline aria-label="กล้องถ่ายรูปเควส" />
+        <div className="scanex-loading__stage sx-qcam__stage" style={{ aspectRatio: ratio, width: `min(100%, calc(64dvh * ${ratio.replace(' / ', ' / ')}))` }}>
+          <video ref={videoRef} autoPlay muted playsInline aria-label="กล้องถ่ายรูปเควส"
+            onLoadedMetadata={e => { const v = e.currentTarget; if (v.videoWidth && v.videoHeight) setRatio(`${v.videoWidth} / ${v.videoHeight}`) }} />
           <div className="sx-qcam__stamp" aria-hidden="true">{allLines.map((l, i) => <span key={i}>{l}</span>)}</div>
         </div>
         {countLabel && <div className="sx-qcam__count" role="group" aria-label={`จำนวน${countLabel}`}>

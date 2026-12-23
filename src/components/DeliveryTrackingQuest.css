@@ -4,3 +4,10 @@
 .sx-track__qthumb img, .sx-track__qload { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; display: grid; place-items: center; font-size: .75rem; background: #64748b30; }
 .sx-track__qthumb small { padding: 0 6px 6px; font-size: .72rem; line-height: 1.25; overflow-wrap: anywhere; }
 .sx-track__qnone { grid-column: 1 / -1; margin: 4px 0 0; }
+
+/* V26.2b: pin the header and the 3 status steps while the page scrolls (CSS only, no logic change).
+   --sx-pin-head = header height; increase it if the steps slide under the header. */
+.sx-track { --sx-pin-head: 76px; --sx-pin-bg: #0a1424; }
+[data-scanex-theme='light'] .sx-track { --sx-pin-bg: #eef3f8; }
+.sx-track > .sx-track__head { position: sticky; top: 0; z-index: 21; background: var(--sx-pin-bg); }
+.sx-track > .sx-track__steps { position: sticky; top: var(--sx-pin-head); z-index: 20; background: var(--sx-pin-bg); box-shadow: 0 8px 12px -10px #000a; }

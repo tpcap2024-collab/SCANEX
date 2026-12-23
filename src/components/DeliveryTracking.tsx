@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchTracking, type TrackingInfo, type TrackingStation } from '../delivery'
 import { bangkokDate, thaiDate } from '../trip'
 import { fetchQuestImage, fetchQuestList, questTitle, questUnit, type QuestRecord } from '../questPhoto'
+import { postApi } from '../session'
 import './DeliveryTracking.css'
 import './DeliveryTrackingQuest.css'
 
@@ -51,6 +52,18 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
   const loadingImg = useRef(new Set<string>())
   const running = useRef(false)
   const date = bangkokDate()
+  // V27.1: driver's own profile photo (set by Admin); cached for this browser session.
+  const [avatar, setAvatar] = useState(() => { try { return sessionStorage.getItem(`scanex-avatar:${employeeId}`) ?? '' } catch { return '' } })
+  useEffect(() => {
+    let alive = true
+    postApi('/api/my-photo', {}, token).then(({ status, data }) => {
+      const img = (data as { image?: unknown } | null)?.image
+      if (!alive || status !== 200 || typeof img !== 'string') return
+      setAvatar(img)
+      try { if (img) sessionStorage.setItem(`scanex-avatar:${employeeId}`, img); else sessionStorage.removeItem(`scanex-avatar:${employeeId}`) } catch { /* storage full */ }
+    }).catch(() => { /* keep icon */ })
+    return () => { alive = false }
+  }, [token, employeeId])
 
   const load = useCallback(async () => {
     if (running.current) return
@@ -129,7 +142,7 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
     </div>
 
     <section className="sx-track__card sx-track__driver">
-      <span className="sx-track__avatar"><Icon d={icons.user} /></span>
+      <span className="sx-track__avatar" style={avatar ? { overflow: 'hidden', padding: 0 } : undefined}>{avatar ? <img src={`data:image/jpeg;base64,${avatar}`} alt={`รูป ${driverName}`} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', borderRadius: 'inherit' }} /> : <Icon d={icons.user} />}</span>
       <div><b>{driverName}</b><small>Driver · รหัส {employeeId}</small></div>
       <button type="button" className="sx-track__phone" disabled aria-label="ยังไม่มีเบอร์โทรศัพท์" title="ยังไม่มีเบอร์โทรศัพท์"><Icon d={icons.phone} /></button>
     </section>

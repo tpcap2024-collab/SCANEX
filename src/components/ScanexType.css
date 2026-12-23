@@ -1,0 +1,19 @@
+/* V26.2a type scale for field use: buttons, counts and secondary text readable at arm's length on Android. */
+main.scanex-load .scanex-load__confirm { font-size: 1.15rem; font-weight: 800; }
+main.scanex-load .scanex-load__ghost { min-height: 54px; font-size: 1.05rem; font-weight: 800; }
+main.scanex-load .scanex-load__foot small { font-size: .95rem; }
+main.scanex-load .scanex-load__status { font-size: 1rem; }
+main.scanex-load .scanex-load__msg { font-size: .95rem; }
+/* Parts list in the dealer page. */
+main.scanex-load .scanex-deliver__parts li { gap: 8px; padding: 12px 4px; }
+main.scanex-load .scanex-deliver__parts .scanex-dg__part { flex: 1; min-width: 0; font-size: 1.1rem; font-weight: 700; letter-spacing: .02em; }
+main.scanex-load .scanex-deliver__parts .scanex-dg__count { font-size: 1.15rem; font-weight: 800; }
+main.scanex-load .scanex-deliver__parts .scanex-tag { padding: 4px 10px; border-radius: 999px; font-size: .95rem; font-weight: 800; white-space: nowrap; }
+/* Quest pop-up and photo list. */
+main.scanex-load .sx-quest-pop__tag { font-size: 1.05rem; }
+main.scanex-load .sx-quest-pop__hint { font-size: 1rem; font-weight: 600; }
+main.scanex-load .sx-quest-pop__reward { font-size: 1rem; }
+main.scanex-load .sx-qlist__name { font-size: 1rem; }
+main.scanex-load .sx-qlist__name small, main.scanex-load .sx-qleave__copy > small { font-size: .9rem; }
+main.scanex-load .sx-qlist__st { font-size: .88rem; }
+main.scanex-load .sx-qleave__copy b { font-size: 1.05rem; }

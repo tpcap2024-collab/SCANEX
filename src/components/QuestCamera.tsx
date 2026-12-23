@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { captureJpeg, stampTime } from '../questPhoto'
 import './LoadingScanner.css'
 import './DeliveryScanner.css'
+import './ScanexType.css'
 
 // Full-screen in-app camera for quest photos. No gallery picker: the photo must be taken now.
 // V26.2: watermark (quest, dealer, date-time, route) shown live and burned into the JPEG; optional count stepper.

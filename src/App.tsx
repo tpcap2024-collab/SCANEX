@@ -4,6 +4,7 @@ import LoadingScanner from './components/LoadingScanner'
 import PartsList from './components/PartsList'
 import RouteScanner from './components/RouteScanner'
 import DeliveryTracking from './components/DeliveryTracking'
+import AdminPanel, { adminCall } from './components/AdminPanel'
 import { deliveryPendingCount, fetchDelivery } from './delivery'
 import { apiBase, clearRoute, clearSession, loadRoute, loadSession, pendingCount, postApi, saveRoute, saveSession, type Session } from './session'
 import { unlockSounds } from './sound'
@@ -17,7 +18,7 @@ function loadTheme(): Theme {
   try { return window.localStorage.getItem(themeKey) === 'light' ? 'light' : 'dark' }
   catch { return 'dark' }
 }
-type View = 'home' | 'route' | 'load' | 'deliver' | 'list' | 'tracking'
+type View = 'home' | 'route' | 'load' | 'deliver' | 'list' | 'tracking' | 'admin'
 type Points = { total: number; trips: number; recent: { tripKey: string; points: number; awardedAt: string; note?: string }[] }
 const loginErrors: Record<string, string> = {
   invalid_login: 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง',
@@ -58,6 +59,8 @@ function PointsHistory({ points, error, onBack, theme }: { theme: Theme; points:
   const clockOf = (at: string) => { const t = time(at); return t ? new Intl.DateTimeFormat('th-TH', { timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit', hour12: false }).format(t) + ' น.' : '' }
   const questText: Record<string, string> = { arrival: 'เควสหน้าร้าน', unloaded: 'เควสอะไหล่ที่ลงไว้', claim: 'เควสอะไหล่เคลมคืน', empty_case: 'เควสลังเปล่าส่งคืน' }
   const reason = (note = '') => {
+    if (note.startsWith('admin_deduct:')) return `หักแต้ม · ${note.slice(13)}`
+    if (note.startsWith('admin_restore:')) return `คืนแต้ม · ${note.slice(14)}`
     if (!note || note === 'trip_delivered') return '🚚 ส่งครบทั้งเที่ยว'
     const m = /^quest_([a-z_]+):(.*)$/.exec(note)
     return m ? `📷 ${questText[m[1]] ?? 'เควส'}${m[2] ? ` ${m[2]}` : ''}` : note
@@ -76,11 +79,11 @@ function PointsHistory({ points, error, onBack, theme }: { theme: Theme; points:
     <section className="scanex-points" aria-live="polite">
       {points && <p className="scanex-points__big" style={{ margin: '0 0 4px' }}>{points.total.toLocaleString('th-TH')} <small style={{ fontSize: '1rem' }}>แต้ม</small></p>}
       {recent.length > 0 ? groups.map(g => <div key={g.day || 'x'} style={{ marginTop: 12, textAlign: 'start' }}>
-        <h2 style={{ display: 'flex', justifyContent: 'space-between', margin: '0 0 6px', fontSize: '1.05rem' }}><span>{g.day ? thaiDate(g.day) : '–'}</span><span style={{ color: '#fbbf24' }}>+{g.sum.toLocaleString('th-TH')}</span></h2>
+        <h2 style={{ display: 'flex', justifyContent: 'space-between', margin: '0 0 6px', fontSize: '1.05rem' }}><span>{g.day ? thaiDate(g.day) : '–'}</span><span style={{ color: '#fbbf24' }}>{g.sum > 0 ? '+' : ''}{g.sum.toLocaleString('th-TH')}</span></h2>
         <ul className="scanex-points__list">
           {g.rows.map((r, i) => <li key={`${r.tripKey}-${r.awardedAt}-${i}`}>
             <span style={{ display: 'grid', gap: 2 }}><span style={{ fontWeight: 700 }}>{reason(r.note)}</span><small style={{ opacity: .75 }}>{tripLabel(r.tripKey)}{clockOf(r.awardedAt) ? ` · ${clockOf(r.awardedAt)}` : ''}</small></span>
-            <b>+{r.points.toLocaleString('th-TH')}</b>
+            <b>{r.points > 0 ? '+' : ''}{r.points.toLocaleString('th-TH')}</b>
           </li>)}
         </ul>
       </div>) : <p>{points ? 'ยังไม่มีประวัติสะสมแต้ม' : error || 'กำลังโหลด…'}</p>}
@@ -195,10 +198,18 @@ function PasswordSettings({ session, onBack, onExpired, theme, onThemeChange }: 
     </section>
   </main>
 }
-function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenList, onOpenTracking, onLogout, onExpired, theme, onThemeChange }: ThemeSettings & {
-  session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onOpenDeliver: () => void; onOpenList: () => void; onOpenTracking: () => void; onLogout: () => void; onExpired: () => void
+function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenList, onOpenTracking, onOpenAdmin, onLogout, onExpired, theme, onThemeChange }: ThemeSettings & {
+  session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onOpenDeliver: () => void; onOpenList: () => void; onOpenTracking: () => void; onOpenAdmin: () => void; onLogout: () => void; onExpired: () => void
 }) {
   const [day, setDay] = useState(bangkokDate())
+  const [adminToken, setAdminToken] = useState('')
+  useEffect(() => {
+    let active = true
+    const check = () => { void adminCall(session.token, { op: 'access' }).then(r => { if (active) setAdminToken(r.status === 200 && r.data.ok ? session.token : '') }).catch(() => { if (active) setAdminToken('') }) }
+    check()
+    window.addEventListener('focus', check)
+    return () => { active = false; window.removeEventListener('focus', check) }
+  }, [session.token])
   const [showPointsHistory, setShowPointsHistory] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const pk = homeKey(session.employeeId, 'points')
@@ -320,6 +331,7 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
           <MenuIcon kind="report" /><span>ติดตามการจัดส่ง</span>
           {locked && <StatusMark done={false} />}
         </button>
+        {adminToken === session.token && <button type="button" onClick={() => guard(true, onOpenAdmin)}>Admin</button>}
       </nav>
       <footer className="scanex-home__footer">Scan Smart. Deliver Right.</footer>
     </main>
@@ -430,6 +442,7 @@ function App() {
     }} />
   }
   const expired = () => logout('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่')
+  if (view === 'admin') return <AdminPanel token={session.token} theme={theme} onBack={() => { expireHome(homeKey(session.employeeId, 'points')); setView('home') }} onExpired={expired} />
   if (view === 'route') {
     return <div className="scanex-work-theme" data-scanex-theme={theme}>{<RouteScanner onCancel={() => setView('home')} onFound={next => { saveRoute(next); setRoute(next); setView('home') }} />}</div>
   }
@@ -451,6 +464,7 @@ function App() {
     onOpenDeliver={() => { unlockSounds(); setView('deliver') }}
     onOpenList={() => setView('list')}
     onOpenTracking={() => setView('tracking')}
+    onOpenAdmin={() => setView('admin')}
     onLogout={() => { if (window.confirm('ออกจากระบบ?')) logout() }}
     onExpired={expired} />
 }

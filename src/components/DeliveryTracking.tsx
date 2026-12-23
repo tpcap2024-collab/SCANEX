@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchTracking, type TrackingInfo, type TrackingStation } from '../delivery'
 import { bangkokDate, thaiDate } from '../trip'
+import { fetchQuestImage, fetchQuestList, questTitle, questUnit, type QuestRecord } from '../questPhoto'
 import './DeliveryTracking.css'
+import './DeliveryTrackingQuest.css'
 
 type Props = { route: string; token: string; driverName: string; employeeId: string; onBack: () => void; onSessionExpired: () => void }
 
@@ -42,6 +44,11 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
   const [updatedAt, setUpdatedAt] = useState('')
   const [open, setOpen] = useState<string>('')
   const [photos, setPhotos] = useState<{ list: string[]; index: number } | null>(null)
+  // V26.2: quest photos per dealer; images are fetched only when a dealer is opened.
+  const [quests, setQuests] = useState<QuestRecord[]>([])
+  const [images, setImages] = useState<Record<string, string>>({})
+  const [viewer, setViewer] = useState<{ list: QuestRecord[]; index: number } | null>(null)
+  const loadingImg = useRef(new Set<string>())
   const running = useRef(false)
   const date = bangkokDate()
 
@@ -53,6 +60,7 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
       if (r.status === 401) { onSessionExpired(); return }
       if (!r.info) { setError('โหลดข้อมูลไม่สำเร็จ'); return }
       setInfo(r.info); setError(''); setUpdatedAt(new Date().toISOString())
+      try { const q = await fetchQuestList(token, route, date); if (q.list) setQuests(q.list) } catch { /* keep last list */ }
     } catch {
       setError('เชื่อมต่อไม่ได้ แสดงข้อมูลล่าสุด')
     } finally { running.current = false; setBusy(false) }
@@ -76,6 +84,21 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
   const step = !info || info.status !== 'CONFIRMED' ? 1 : info.completed ? 3 : 2
   const activeCode = info?.stations.find(s => !s.completed && (s.delivered > 0 || s.checkinAt))?.dealerCode ?? ''
 
+  async function loadImage(photoId: string) {
+    if (images[photoId] || loadingImg.current.has(photoId)) return
+    loadingImg.current.add(photoId)
+    try {
+      const r = await fetchQuestImage(token, route, date, photoId)
+      if (r.status === 401) { onSessionExpired(); return }
+      if (r.src) setImages(m => ({ ...m, [photoId]: r.src }))
+    } catch { /* show placeholder; tap again later */ } finally { loadingImg.current.delete(photoId) }
+  }
+  useEffect(() => {
+    if (!open) return
+    for (const q of quests.filter(x => x.dealerCode === open)) void loadImage(q.photoId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, quests])
+  const questLabel = (q: QuestRecord) => `${questTitle[q.quest] ?? q.quest}${q.count ? ` · ${q.count} ${questUnit[q.quest] ?? ''}` : ''}`
   function stationState(s: TrackingStation) {
     if (s.completed) return 'done'
     if (s.dealerCode === activeCode) return 'active'
@@ -146,6 +169,16 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
               <div><span>สแกนชิ้นสุดท้าย</span><b>{s.lastDeliveredAt ? clock(s.lastDeliveredAt) : '--:--'}</b></div>
               <div><span>เวลาที่ใช้</span><b>{minutes(s.checkinAt, s.lastDeliveredAt) || '--'}</b></div>
               <div><span>ยืนยันสถานที่</span><b>{methodText[s.checkinMethod] || '--'}</b></div>
+              {(() => {
+                const list = quests.filter(q => q.dealerCode === s.dealerCode)
+                if (!list.length) return <p className="sx-track__muted sx-track__qnone">ยังไม่มีรูปเควส</p>
+                return <div className="sx-track__qgrid" aria-label="รูปเควส">
+                  {list.map((q, i) => <button type="button" key={q.photoId} className="sx-track__qthumb" onClick={() => setViewer({ list, index: i })}>
+                    {images[q.photoId] ? <img src={images[q.photoId]} alt={questLabel(q)} /> : <span className="sx-track__qload">กำลังโหลด…</span>}
+                    <small>{questLabel(q)} · {clock(q.takenAt)}</small>
+                  </button>)}
+                </div>
+              })()}
               {s.photos.length > 0 && <button type="button" className="sx-track__photo" onClick={() => setPhotos({ list: s.photos, index: 0 })}><Icon d={icons.photo} /> ดูรูปภาพ ({s.photos.length})</button>}
             </div>}
           </li>
@@ -167,5 +200,17 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
         <button type="button" onClick={() => setPhotos(null)}>ปิด</button>
       </div>
     </div>}
+    {viewer && (() => {
+      const q = viewer.list[viewer.index]
+      return <div className="sx-track__viewer" role="dialog" aria-modal="true" aria-label="รูปเควส" onClick={() => setViewer(null)}>
+        {images[q.photoId] ? <img src={images[q.photoId]} alt={questLabel(q)} onClick={e => e.stopPropagation()} /> : <p className="sx-track__muted">กำลังโหลด…</p>}
+        <div className="sx-track__viewer-bar" onClick={e => e.stopPropagation()}>
+          <button type="button" disabled={viewer.index === 0} onClick={() => setViewer({ ...viewer, index: viewer.index - 1 })}>‹</button>
+          <span>{questLabel(q)} · {viewer.index + 1}/{viewer.list.length}</span>
+          <button type="button" disabled={viewer.index >= viewer.list.length - 1} onClick={() => setViewer({ ...viewer, index: viewer.index + 1 })}>›</button>
+          <button type="button" onClick={() => setViewer(null)}>ปิด</button>
+        </div>
+      </div>
+    })()}
   </main>
 }

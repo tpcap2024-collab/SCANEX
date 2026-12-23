@@ -98,8 +98,8 @@ function validCheckins(list) {
 }
 function validDeliveries(list) {
   return Array.isArray(list) && list.length <= 100 && list.every(r => r && typeof r.id === 'string' && uuidPattern.test(r.id) &&
-    typeof r.dealerCode === 'string' && dealerPattern.test(r.dealerCode) && typeof r.partNo === 'string' && partPattern.test(r.partNo) &&
-    (r.originalPartNo === undefined || (typeof r.originalPartNo === 'string' && partPattern.test(r.originalPartNo) && r.originalPartNo.length === r.partNo.length && [...r.originalPartNo].filter((ch,i)=>ch!==r.partNo[i]).length===1)) &&
+    typeof r.dealerCode === 'string' && dealerPattern.test(r.dealerCode) && typeof r.partNo === 'string' && (partPattern.test(r.partNo) || r.partNo === 'PLASTIC-CASE') &&
+    (r.originalPartNo === undefined || (r.partNo !== 'PLASTIC-CASE' && typeof r.originalPartNo === 'string' && partPattern.test(r.originalPartNo) && r.originalPartNo.length === r.partNo.length && [...r.originalPartNo].filter((ch,i)=>ch!==r.partNo[i]).length===1)) &&
     isoOk(r.deliveredAt) && (r.checkinId === undefined || r.checkinId === '' || (typeof r.checkinId === 'string' && uuidPattern.test(r.checkinId))))
 }
 // Delivery may finish after midnight: allow the loading date of today or the 2 days before.

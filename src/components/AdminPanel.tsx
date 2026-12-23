@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { postApi } from '../session'
 import './AdminPanel.css'
 
 // V27.0a: Admin UI redesigned for phones — list → user detail (info / points) → add user, each its own screen.
-type User = { employeeId: string; name: string; phone: string; active: boolean; role: 'ADMIN' | 'DRIVER' }
+// V27.1: driver profile photo (Admin sets it: take / choose → crop → save) + light-theme colours.
+type User = { employeeId: string; name: string; phone: string; active: boolean; role: 'ADMIN' | 'DRIVER'; photoAt?: string }
 type Adjustment = { id: string; kind: 'deduct' | 'restore'; reason: string; actor: string; points: number; at: string; restored: boolean; ref?: string }
-type Reply = { ok?: boolean; error?: string; users?: User[]; total?: number; adjustments?: Adjustment[] }
+type Reply = { ok?: boolean; error?: string; users?: User[]; total?: number; adjustments?: Adjustment[]; image?: string; photoAt?: string }
 export async function adminCall(token: string, payload: Record<string, unknown>) {
   const { status, data } = await postApi('/api/admin', payload, token)
   return { status, data: (data ?? {}) as Reply }
@@ -25,12 +26,40 @@ const when = (at: string) => {
   const t = Date.parse(at)
   return Number.isFinite(t) ? new Intl.DateTimeFormat('th-TH', { timeZone: 'Asia/Bangkok', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).format(t) : at
 }
+const CROP = 260, OUT = 320
+type Crop = { url: string; w: number; h: number; zoom: number; x: number; y: number }
+function cropLimit(c: Crop) {
+  const base = Math.max(CROP / c.w, CROP / c.h) * c.zoom
+  return { s: base, mx: Math.max(0, (c.w * base - CROP) / 2), my: Math.max(0, (c.h * base - CROP) / 2) }
+}
+const clamp = (v: number, m: number) => Math.min(m, Math.max(-m, v))
+// Render the visible circle area to a square JPEG; lower quality until it is under ~150 KB.
+async function renderCrop(c: Crop): Promise<string> {
+  const img = new Image(); img.src = c.url
+  await img.decode()
+  const { s } = cropLimit(c)
+  const canvas = document.createElement('canvas'); canvas.width = OUT; canvas.height = OUT
+  const g = canvas.getContext('2d'); if (!g) throw new Error('ย่อรูปไม่สำเร็จ')
+  const k = OUT / CROP, dw = c.w * s * k, dh = c.h * s * k
+  g.fillStyle = '#fff'; g.fillRect(0, 0, OUT, OUT)
+  g.drawImage(img, (OUT - dw) / 2 + c.x * k, (OUT - dh) / 2 + c.y * k, dw, dh)
+  for (const q of [0.85, 0.75, 0.6, 0.45]) {
+    const b64 = canvas.toDataURL('image/jpeg', q).split(',')[1] ?? ''
+    if (b64.length * 0.75 < 150000) return b64
+  }
+  throw new Error('รูปใหญ่เกินไป')
+}
 const initials = (name: string, id: string) => (name.trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2) || id.slice(-2)).toUpperCase()
 
 function Back({ onClick, sub }: { onClick: () => void; sub: boolean }) {
   return <button type="button" aria-label="กลับ" data-scanex-back={sub ? 'modal' : 'true'} className="sx-adm__back scanex-back-icon" onClick={onClick}>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
   </button>
+}
+
+function Avatar({ u, src, lg }: { u: User; src?: string; lg?: boolean }) {
+  const cls = `sx-adm__avatar${lg ? ' is-lg' : ''}${u.role === 'ADMIN' ? ' is-admin' : ''}${src ? ' has-img' : ''}`
+  return <span className={cls} aria-hidden="true">{src ? <img src={`data:image/jpeg;base64,${src}`} alt="" /> : initials(u.name, u.employeeId)}</span>
 }
 
 export default function AdminPanel({ token, theme, onBack, onExpired }: { token: string; theme: string; onBack: () => void; onExpired: () => void }) {
@@ -51,6 +80,14 @@ export default function AdminPanel({ token, theme, onBack, onExpired }: { token:
   const [reason, setReason] = useState('')
   const [reference, setReference] = useState('')
   const [confirm, setConfirm] = useState<Confirm | null>(null)
+  const [pics, setPics] = useState<Record<string, string>>({})
+  const [photoMenu, setPhotoMenu] = useState(false)
+  const [crop, setCrop] = useState<Crop | null>(null)
+  const drag = useRef<{ id: number; x: number; y: number; ox: number; oy: number } | null>(null)
+  const camRef = useRef<HTMLInputElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const picWant = useRef(new Map<string, string>())
+  const picBusy = useRef(false)
   const locked = useRef(false)
   const retry = useRef({ key: '', id: '' })
 
@@ -77,13 +114,78 @@ export default function AdminPanel({ token, theme, onBack, onExpired }: { token:
   async function loadDetail(target: string) { const d = await call({ op: 'detail', target }); setDetail({ total: d.total ?? 0, adjustments: d.adjustments ?? [] }) }
   useEffect(() => { void run(load) }, [token]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Photos load one at a time in the background (cached per employee + version), so the list stays fast.
+  const picVer = useRef<Record<string, string>>({})
+  async function pumpPics() {
+    if (picBusy.current) return
+    picBusy.current = true
+    try {
+      while (picWant.current.size) {
+        const [id, ver] = picWant.current.entries().next().value as [string, string]
+        picWant.current.delete(id)
+        if (picVer.current[id] === ver) continue
+        try {
+          const r = await adminCall(token, { op: 'photo_get', target: id })
+          if (r.status === 401) { onExpired(); return }
+          if (r.status === 200 && r.data.ok) { picVer.current[id] = ver; setPics(p => ({ ...p, [id]: r.data.image ?? '' })) }
+        } catch { /* show initials */ }
+      }
+    } finally { picBusy.current = false }
+  }
+  function wantPics(list: User[]) {
+    let added = false
+    for (const u of list) if (u.photoAt && picVer.current[u.employeeId] !== u.photoAt && !picWant.current.has(u.employeeId)) { picWant.current.set(u.employeeId, u.photoAt); added = true }
+    if (added) void pumpPics()
+  }
+
   function resetPoints() { setAmount(''); setReason(''); setReference(''); retry.current = { key: '', id: '' } }
   function openUser(u: User) {
+    wantPics([u]); setPhotoMenu(false); setCrop(null)
     setForm(u); setTab('info'); resetPoints(); setDetail(emptyDetail); setScreen('user')
     void run(() => loadDetail(u.employeeId))
   }
   function openAdd() { setForm(blank); setPassword(''); setShowPw(false); setScreen('add') }
   function toList() { setScreen('list'); setForm(blank); setPassword(''); resetPoints() }
+
+  function pickFile(e: ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0]; e.target.value = ''
+    setPhotoMenu(false)
+    if (!f) return
+    if (!f.type.startsWith('image/')) { setMsg({ text: 'กรุณาเลือกไฟล์รูปภาพ', ok: false }); return }
+    const url = URL.createObjectURL(f), img = new Image()
+    img.onload = () => setCrop({ url, w: img.naturalWidth, h: img.naturalHeight, zoom: 1, x: 0, y: 0 })
+    img.onerror = () => { URL.revokeObjectURL(url); setMsg({ text: 'เปิดรูปนี้ไม่ได้ ลองรูปอื่น', ok: false }) }
+    img.src = url
+  }
+  function closeCrop() { if (crop) URL.revokeObjectURL(crop.url); setCrop(null) }
+  function setZoom(z: number) {
+    setCrop(c => { if (!c) return c; const n = { ...c, zoom: z }; const l = cropLimit(n); return { ...n, x: clamp(n.x, l.mx), y: clamp(n.y, l.my) } })
+  }
+  function savePhoto() {
+    const c = crop, target = form.employeeId
+    if (!c) return
+    void run(async () => {
+      const image = await renderCrop(c)
+      const d = await call({ op: 'photo_set', target, image })
+      URL.revokeObjectURL(c.url); setCrop(null)
+      picVer.current[target] = d.photoAt ?? ''
+      setPics(p => ({ ...p, [target]: image }))
+      setUsers(list => list.map(u => u.employeeId === target ? { ...u, photoAt: d.photoAt ?? '' } : u))
+      setMsg({ text: 'บันทึกรูปแล้ว', ok: true })
+    })
+  }
+  function clearPhoto() {
+    const target = form.employeeId
+    setPhotoMenu(false)
+    setConfirm({ title: 'ลบรูปประจำตัว?', lines: [`${form.name} (${target})`, 'จะแสดงเป็นตัวอักษรย่อแทน'], action: 'ลบรูป', danger: true,
+      run: () => void run(async () => {
+        await call({ op: 'photo_clear', target })
+        picVer.current[target] = ''
+        setPics(p => ({ ...p, [target]: '' }))
+        setUsers(list => list.map(u => u.employeeId === target ? { ...u, photoAt: '' } : u))
+        setMsg({ text: 'ลบรูปแล้ว', ok: true })
+      }) })
+  }
 
   function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -130,6 +232,7 @@ export default function AdminPanel({ token, theme, onBack, onExpired }: { token:
   const shown = users
     .filter(u => filter === 'all' || (filter === 'active' ? u.active : !u.active))
     .filter(u => !q || `${u.employeeId} ${u.name} ${u.phone}`.toLowerCase().includes(q))
+  useEffect(() => { if (screen === 'list') wantPics(shown.slice(0, 40)) }) // eslint-disable-line react-hooks/exhaustive-deps
   const counts = { all: users.length, active: users.filter(u => u.active).length, off: users.filter(u => !u.active).length }
   const editingAdmin = screen === 'user' && form.role === 'ADMIN'
   const restoring = detail.adjustments.find(x => x.id === reference)
@@ -158,7 +261,7 @@ export default function AdminPanel({ token, theme, onBack, onExpired }: { token:
         <ul className="sx-adm__list" aria-busy={busy}>
           {shown.map(u => <li key={u.employeeId}>
             <button type="button" className={`sx-adm__user${u.active ? '' : ' is-off'}`} onClick={() => openUser(u)}>
-              <span className={`sx-adm__avatar${u.role === 'ADMIN' ? ' is-admin' : ''}`} aria-hidden="true">{initials(u.name, u.employeeId)}</span>
+              <Avatar u={u} src={pics[u.employeeId]} />
               <span className="sx-adm__who"><b>{u.name || '–'}</b><small>{u.employeeId}{u.phone ? ` · ${u.phone}` : ''}</small></span>
               <span className="sx-adm__tags">
                 {u.role === 'ADMIN' && <span className="sx-adm__tag is-admin">ADMIN</span>}
@@ -193,7 +296,10 @@ export default function AdminPanel({ token, theme, onBack, onExpired }: { token:
     {screen === 'user' && <>
       <header className="sx-adm__bar"><Back sub onClick={toList} /><div className="sx-adm__title"><h1>{form.name || form.employeeId}</h1><small>{form.employeeId} · {form.role}</small></div></header>
       <section className="sx-adm__hero">
-        <span className={`sx-adm__avatar is-lg${form.role === 'ADMIN' ? ' is-admin' : ''}`} aria-hidden="true">{initials(form.name, form.employeeId)}</span>
+        <button type="button" className="sx-adm__photo" aria-label="เปลี่ยนรูปประจำตัว" disabled={busy} onClick={() => setPhotoMenu(true)}>
+          <Avatar u={form} src={pics[form.employeeId]} lg />
+          <span className="sx-adm__cam"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></svg></span>
+        </button>
         <div><small>แต้มสะสม</small><strong>{busy && !detail.adjustments.length && !detail.total ? '…' : detail.total.toLocaleString('th-TH')}</strong></div>
         <span className={`sx-adm__tag ${users.find(u => u.employeeId === form.employeeId)?.active ? 'is-ok' : 'is-off'}`}>{users.find(u => u.employeeId === form.employeeId)?.active ? 'ใช้งาน' : 'ปิดใช้งาน'}</span>
       </section>
@@ -243,6 +349,41 @@ export default function AdminPanel({ token, theme, onBack, onExpired }: { token:
     </>}
 
     {msg && <div className={`sx-adm__toast${msg.ok ? ' is-ok' : ' is-bad'}`} role="status" aria-live="polite">{msg.text}</div>}
+    <input ref={camRef} type="file" accept="image/*" capture="environment" hidden onChange={pickFile} />
+    <input ref={fileRef} type="file" accept="image/*" hidden onChange={pickFile} />
+    {photoMenu && <div className="sx-adm__modal" role="dialog" aria-modal="true" aria-labelledby="sx-adm-photo" onClick={e => { if (e.target === e.currentTarget) setPhotoMenu(false) }}>
+      <div className="sx-adm__sheet">
+        <h2 id="sx-adm-photo">รูปประจำตัว</h2>
+        <p>{form.name} ({form.employeeId})</p>
+        <button type="button" className="sx-adm__menu" onClick={() => camRef.current?.click()}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></svg>ถ่ายรูป</button>
+        <button type="button" className="sx-adm__menu" onClick={() => fileRef.current?.click()}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M4 16l5-5 4 4 3-3 4 4" /></svg>เลือกจากคลังภาพ</button>
+        {pics[form.employeeId] && <button type="button" className="sx-adm__menu is-bad" onClick={clearPhoto}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" /></svg>ลบรูป</button>}
+        <button type="button" data-scanex-back="modal" className="sx-adm__ghost" onClick={() => setPhotoMenu(false)}>ยกเลิก</button>
+      </div>
+    </div>}
+    {crop && (() => { const l = cropLimit(crop); return <div className="sx-adm__modal is-center" role="dialog" aria-modal="true" aria-labelledby="sx-adm-crop">
+      <div className="sx-adm__sheet">
+        <h2 id="sx-adm-crop">จัดตำแหน่งรูป</h2>
+        <p>ลากรูปให้ใบหน้าอยู่กลางวงกลม</p>
+        <div className="sx-adm__crop" style={{ width: CROP, height: CROP }}
+          onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, ox: crop.x, oy: crop.y } }}
+          onPointerMove={e => { const d = drag.current; if (!d || d.id !== e.pointerId) return; setCrop(c => c && { ...c, x: clamp(d.ox + e.clientX - d.x, l.mx), y: clamp(d.oy + e.clientY - d.y, l.my) }) }}
+          onPointerUp={() => { drag.current = null }} onPointerCancel={() => { drag.current = null }}>
+          <img src={crop.url} alt="" draggable={false} style={{ width: crop.w * l.s, height: crop.h * l.s, transform: `translate(-50%,-50%) translate(${crop.x}px,${crop.y}px)` }} />
+          <i aria-hidden="true" />
+        </div>
+        <label className="sx-adm__zoom">ซูม
+          <input type="range" min={1} max={3} step={0.01} value={crop.zoom} onChange={e => setZoom(Number(e.target.value))} />
+        </label>
+        <div className="sx-adm__row">
+          <button type="button" data-scanex-back="modal" className="sx-adm__ghost" disabled={busy} onClick={closeCrop}>ยกเลิก</button>
+          <button type="button" className="sx-adm__primary" disabled={busy} onClick={savePhoto}>{busy ? 'กำลังบันทึก…' : 'บันทึกรูป'}</button>
+        </div>
+      </div>
+    </div> })()}
     {confirm && <div className="sx-adm__modal" role="dialog" aria-modal="true" aria-labelledby="sx-adm-confirm">
       <div className="sx-adm__sheet">
         <h2 id="sx-adm-confirm">{confirm.title}</h2>

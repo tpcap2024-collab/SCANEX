@@ -89,6 +89,7 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-
 const dealerPattern = /^[0-9]{5}[A-Z]$/
 const partPattern = /^[A-Z0-9]{5}-[A-Z0-9]{5}$/
 const isoPattern = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
+const questKinds = new Set(['arrival', 'unloaded', 'claim', 'empty_case'])
 const isoOk = v => typeof v === 'string' && isoPattern.test(v) && Number.isFinite(Date.parse(v))
 const optNum = (v, max) => v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= max)
 function validCheckins(list) {
@@ -118,7 +119,7 @@ function deliveryReply(data) {
     dealers, completed: data?.completed === true, awarded: data?.awarded === true,
   }
 }
-const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync', '/api/delivery-finish', '/api/delivery-tracking', '/api/quest-photo'])
+const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync', '/api/delivery-finish', '/api/delivery-tracking', '/api/quest-photo', '/api/quest-list', '/api/quest-image'])
 let active = 0
 createServer(async (req, res) => {
   const send = (status, data) => {
@@ -254,13 +255,16 @@ createServer(async (req, res) => {
     if (req.url === '/api/quest-photo') {
       const p = tripParams(body)
       if (!p || !deliveryDateOk(p.date)) return send(400, { error: 'invalid_trip' })
-      const { photoId, quest, dealerCode, checkinId, takenAt, lat, lng, accuracy, image } = body ?? {}
-      if (typeof photoId !== 'string' || !uuidPattern.test(photoId) || quest !== 'arrival' ||
+      const { photoId, quest, dealerCode, checkinId, takenAt, lat, lng, accuracy, count, image } = body ?? {}
+      // V26.2: four quest kinds; claim / empty_case need a count of 1-999.
+      const needsCount = quest === 'claim' || quest === 'empty_case'
+      if (typeof photoId !== 'string' || !uuidPattern.test(photoId) || !questKinds.has(quest) ||
+          (needsCount ? !(Number.isInteger(count) && count >= 1 && count <= 999) : !(count === undefined || count === null)) ||
           typeof dealerCode !== 'string' || !dealerPattern.test(dealerCode) || typeof checkinId !== 'string' || !uuidPattern.test(checkinId) ||
           !isoOk(takenAt) || !optNum(lat, 90) || !optNum(lng, 180) || !optNum(accuracy, 100000) ||
           typeof image !== 'string' || image.length < 1000 || image.length > 800000 || !image.startsWith('/9j/') || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) return send(400, { error: 'invalid_photo' })
       const data = await callGas({ action: 'quest_photo', employeeId: session.sub, ...p, photoId, quest, dealerCode, checkinId, takenAt,
-        lat: lat ?? null, lng: lng ?? null, accuracy: accuracy ?? null, image })
+        lat: lat ?? null, lng: lng ?? null, accuracy: accuracy ?? null, count: needsCount ? count : null, image })
       if (data?.ok !== true) {
         const code = data?.error
         if (code === 'user_inactive') return send(401, { error: code })
@@ -271,6 +275,35 @@ createServer(async (req, res) => {
         throw gasError(data)
       }
       return send(200, { ok: true, photoId, points: Number.isInteger(data.points) && data.points >= 0 ? data.points : 0 })
+    }
+    // V26.2 report: uploaded quest photos of one trip (no image data).
+    if (req.url === '/api/quest-list') {
+      const p = tripParams(body)
+      if (!p || !deliveryDateOk(p.date)) return send(400, { error: 'invalid_trip' })
+      const data = await callGas({ action: 'quest_list', employeeId: session.sub, ...p })
+      if (data?.ok !== true) {
+        if (data?.error === 'user_inactive') return send(401, { error: 'user_inactive' })
+        throw gasError(data)
+      }
+      const photos = Array.isArray(data.photos) ? data.photos.slice(0, 500).filter(x => typeof x?.photoId === 'string' && uuidPattern.test(x.photoId) && questKinds.has(x?.quest)).map(x => ({
+        photoId: x.photoId, dealerCode: typeof x.dealerCode === 'string' && dealerPattern.test(x.dealerCode) ? x.dealerCode : '', quest: x.quest,
+        count: Number.isInteger(x.count) && x.count > 0 ? x.count : null, takenAt: isoOk(x.takenAt) ? x.takenAt : '', points: Number.isInteger(x.points) && x.points > 0 ? x.points : 0,
+      })) : []
+      return send(200, { ok: true, photos })
+    }
+    // V26.2 report: one quest photo as base64 JPEG (read from Drive by Apps Script).
+    if (req.url === '/api/quest-image') {
+      const p = tripParams(body)
+      if (!p || !deliveryDateOk(p.date)) return send(400, { error: 'invalid_trip' })
+      if (typeof body?.photoId !== 'string' || !uuidPattern.test(body.photoId)) return send(400, { error: 'invalid_photo' })
+      const data = await callGas({ action: 'quest_image', employeeId: session.sub, ...p, photoId: body.photoId })
+      if (data?.ok !== true) {
+        if (data?.error === 'user_inactive') return send(401, { error: 'user_inactive' })
+        if (data?.error === 'not_found') return send(404, { error: 'not_found' })
+        throw gasError(data)
+      }
+      if (typeof data.image !== 'string' || data.image.length > 900000 || !data.image.startsWith('/9j/')) return send(502, { error: 'invalid_response' })
+      return send(200, { ok: true, image: data.image })
     }
     // V25.0 read-only tracking for one trip.
     if (req.url === '/api/delivery-tracking') {

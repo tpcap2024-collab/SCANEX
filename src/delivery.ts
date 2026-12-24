@@ -3,9 +3,12 @@ import { postApi } from './session'
 export const deliveryQueueKey = 'scanex.delivery.v1'
 export type DealerInfo = { dealerCode: string; name: string; lat: number | null; lng: number | null; radius: number; missing: boolean }
 export type PartCount = { dealerCode: string; partNo: string; count: number }
-export type DeliveryInfo = { status: 'OPEN' | 'CONFIRMED'; loaded: PartCount[]; delivered: PartCount[]; dealers: DealerInfo[]; completed: boolean; awarded: boolean }
+// V28.1: a DC that may receive this trip's goods for the dealers in its group (drop at DC).
+export type DcInfo = { dcCode: string; name: string; lat: number | null; lng: number | null; radius: number; dealers: string[] }
+export type DeliveryInfo = { status: 'OPEN' | 'CONFIRMED'; loaded: PartCount[]; delivered: PartCount[]; dealers: DealerInfo[]; completed: boolean; awarded: boolean; dcs: DcInfo[] }
 export type CheckinMethod = 'QR' | 'GPS' | 'GPS_OUT'
-export type Checkin = { id: string; route: string; date: string; dealerCode: string; method: CheckinMethod; checkedAt: string; lat?: number; lng?: number; accuracy?: number; synced: boolean }
+// V28.1: DC check-in = dcCode set and dealerCode ''.
+export type Checkin = { id: string; route: string; date: string; dealerCode: string; dcCode?: string; method: CheckinMethod; checkedAt: string; lat?: number; lng?: number; accuracy?: number; synced: boolean }
 export type DeliveryRow = { id: string; route: string; date: string; dealerCode: string; partNo: string; deliveredAt: string; checkinId: string; synced: boolean; rejected?: string; originalPartNo?: string }
 export type DeliveryQueue = { checkins: Checkin[]; rows: DeliveryRow[] }
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object'
@@ -36,7 +39,10 @@ function readInfo(data: Record<string, unknown>): DeliveryInfo | null {
   if ((data.status !== 'OPEN' && data.status !== 'CONFIRMED') || !Array.isArray(data.dealers)) return null
   const dealers = data.dealers.filter((d): d is DealerInfo => isObj(d) && isStr(d.dealerCode) && isStr(d.name) && typeof d.radius === 'number')
     .map(d => ({ ...d, lat: typeof d.lat === 'number' ? d.lat : null, lng: typeof d.lng === 'number' ? d.lng : null, missing: d.missing === true }))
-  return { status: data.status, loaded: readCounts(data.loaded), delivered: readCounts(data.delivered), dealers, completed: data.completed === true, awarded: data.awarded === true }
+  const dcs = Array.isArray(data.dcs) ? data.dcs.filter((x): x is Record<string, unknown> => isObj(x) && isStr(x.dcCode) && /^[A-Z0-9-]{2,12}$/.test(x.dcCode)).map(x => ({
+    dcCode: x.dcCode as string, name: isStr(x.name) ? x.name : '', lat: typeof x.lat === 'number' ? x.lat : null, lng: typeof x.lng === 'number' ? x.lng : null,
+    radius: typeof x.radius === 'number' ? x.radius : 300, dealers: Array.isArray(x.dealers) ? x.dealers.filter(isStr) : [] })) : []
+  return { status: data.status, loaded: readCounts(data.loaded), delivered: readCounts(data.delivered), dealers, completed: data.completed === true, awarded: data.awarded === true, dcs }
 }
 export const deliveryErrors: Record<string, string> = {
   network: 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่',
@@ -60,7 +66,7 @@ export type SyncReply = { status: number; info: DeliveryInfo | null; acceptedIds
 export async function sendDelivery(token: string, route: string, date: string, checkins: Checkin[], rows: DeliveryRow[]): Promise<SyncReply> {
   const { status, data } = await postApi('/api/delivery-sync', {
     route, date,
-    checkins: checkins.map(({ id, dealerCode, method, checkedAt, lat, lng, accuracy }) => ({ id, dealerCode, method, checkedAt, lat: lat ?? null, lng: lng ?? null, accuracy: accuracy ?? null })),
+    checkins: checkins.map(({ id, dealerCode, dcCode, method, checkedAt, lat, lng, accuracy }) => ({ id, ...(dcCode ? { dcCode } : { dealerCode }), method, checkedAt, lat: lat ?? null, lng: lng ?? null, accuracy: accuracy ?? null })),
     rows: rows.map(({ id, dealerCode, partNo, deliveredAt, checkinId, originalPartNo }) => ({ id, dealerCode, partNo, deliveredAt, checkinId, originalPartNo })),
   }, token)
   const info = status === 200 ? readInfo(data) : null
@@ -76,6 +82,20 @@ export function parseDealerQr(text: string) {
   if (!raw.startsWith(dealerQrPrefix)) return ''
   const code = raw.slice(dealerQrPrefix.length)
   return /^[0-9]{5}[A-Z]$/.test(code) ? code : ''
+}
+// V28.1: DC QR "SCANEX-DC:<code>" (printed from Admin → DC).
+const dcQrPrefix = 'SCANEX-DC:'
+export function parseDcQr(text: string) {
+  const raw = text.normalize('NFKC').trim().toUpperCase().replace(/\s+/g, '')
+  if (!raw.startsWith(dcQrPrefix)) return ''
+  const code = raw.slice(dcQrPrefix.length)
+  return /^[A-Z0-9-]{2,12}$/.test(code) ? code : ''
+}
+// V28.1: the active DC whose geofence contains this position (nearest first), or null.
+export function dcAt(dcs: DcInfo[], lat: number, lng: number) {
+  const hits = dcs.filter(d => d.lat !== null && d.lng !== null).map(d => ({ d, m: distanceM(lat, lng, d.lat as number, d.lng as number) }))
+    .filter(x => x.m <= x.d.radius).sort((a, b) => a.m - b.m)
+  return hits.length ? { dc: hits[0].d, distance: Math.round(hits[0].m) } : null
 }
 export function distanceM(lat1: number, lng1: number, lat2: number, lng2: number) {
   const rad = Math.PI / 180

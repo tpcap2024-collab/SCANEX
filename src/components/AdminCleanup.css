@@ -1,0 +1,34 @@
+/* V28.7 Admin > Cleanup. Uses the AdminPanel colour variables (dark / light). */
+.sx-adm .sx-adm__tabs.sx-adm__section { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.sx-adm .sx-adm__section button { padding-inline: 4px; font-size: .92rem; white-space: nowrap; }
+.sx-cln__dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.sx-cln__protect { margin: 0; padding: 8px 10px; border-radius: 10px; background: var(--warn-bg); color: var(--warn-fg); font-size: .88rem; line-height: 1.45; }
+.sx-cln__rules { display: grid; gap: 6px; }
+.sx-cln__rules ul { margin: 0; padding-left: 1.2em; display: grid; gap: 4px; color: var(--muted); font-size: .9rem; }
+.sx-cln__progress { display: grid; gap: 8px; }
+.sx-cln__bar { height: 10px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.sx-cln__bar i { display: block; height: 100%; background: var(--acc); transition: width .3s; }
+.sx-cln__result { display: grid; gap: 4px; border-color: var(--ok); }
+.sx-cln__result.is-warn { border-color: var(--warn-fg); }
+.sx-cln__result p { margin: 0; color: var(--muted); }
+.sx-cln__preview { display: grid; gap: 10px; }
+.sx-cln__stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.sx-cln__stats > div { display: grid; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); }
+.sx-cln__stats b { font-size: 1.5rem; line-height: 1.1; }
+.sx-cln__stats small, .sx-cln__note, .sx-cln__range { color: var(--muted); }
+.sx-cln__range { margin: 0; text-align: center; font-weight: 700; }
+.sx-cln__warn { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--neg-bg); color: var(--neg-fg); font-weight: 800; }
+.sx-cln__note { margin: 0; font-size: .88rem; }
+.sx-cln__days, .sx-cln__routes { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.sx-cln__days > li { border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
+.sx-cln__dayhead { display: flex; justify-content: space-between; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.sx-cln__dayhead span { color: var(--muted); font-size: .9rem; }
+.sx-cln__routes > li { padding: 10px 12px; display: grid; gap: 4px; }
+.sx-cln__routes > li + li { border-top: 1px solid var(--line); }
+.sx-cln__routehead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.sx-cln__routehead b { font-size: 1.05rem; overflow-wrap: anywhere; }
+.sx-cln__count { margin-left: auto; font-weight: 700; white-space: nowrap; }
+.sx-cln__routes small { color: var(--muted); line-height: 1.4; }
+.sx-adm .sx-adm__form input[type='date'] { color-scheme: dark; }
+[data-scanex-theme='light'] .sx-adm .sx-adm__form input[type='date'] { color-scheme: light; }
+.sx-cln__type { width: 100%; min-height: 50px; padding: 0 12px; border-radius: 12px; border: 2px solid var(--bad); background: var(--bg); color: var(--text); font: inherit; font-size: 1.1rem; text-align: center; box-sizing: border-box; }

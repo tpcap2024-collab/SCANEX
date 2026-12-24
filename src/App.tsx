@@ -48,6 +48,11 @@ function MenuIcon({ kind }: { kind: 'load' | 'deliver' | 'list' | 'report' | 'mo
     style={{ display: 'block', width: 'min(4.5rem, 70%)', height: 'auto', aspectRatio: '1', objectFit: 'contain' }} />
 }
 const statusTileStyle = { position: 'relative', overflow: 'hidden', opacity: 1 } as const
+// V28.6: last known home state, kept while the app stays open. Coming back to the home screen shows the
+// menus (and the Admin buttons) at once and refreshes quietly in the background.
+const homeMemory = new Map<string, unknown>()
+let adminAccessSeen: string | null = null
+function remembered<T>(key: string): T | undefined { return homeMemory.get(key) as T | undefined }
 function StatusMark({ done }: { done: boolean }) {
   return <span aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', borderRadius: 'inherit', background: done ? 'var(--scanex-done-overlay, rgba(6, 40, 22, .78))' : 'var(--scanex-lock-overlay, rgba(9, 20, 38, .82))', pointerEvents: 'none' }}>
     <img src={homeIcons[done ? 'done' : 'lock']} alt="" draggable={false} width={88} height={88}
@@ -205,10 +210,17 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
   session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onOpenDeliver: () => void; onOpenList: () => void; onOpenTracking: () => void; onOpenAdmin: () => void; onOpenMonitor: () => void; onLogout: () => void; onExpired: () => void
 }) {
   const [day, setDay] = useState(bangkokDate())
-  const [adminToken, setAdminToken] = useState('')
+  const [adminToken, setAdminToken] = useState(() => (adminAccessSeen === session.token ? session.token : ''))
   useEffect(() => {
     let active = true
-    const check = () => { void adminCall(session.token, { op: 'access' }).then(r => { if (active) setAdminToken(r.status === 200 && r.data.ok ? session.token : '') }).catch(() => { if (active) setAdminToken('') }) }
+    const check = () => {
+        void adminCall(session.token, { op: 'access' }).then(r => {
+          if (!active) return
+          if (r.status === 200 && r.data.ok) { adminAccessSeen = session.token; setAdminToken(session.token) }
+          else if (r.status === 403) { adminAccessSeen = null; setAdminToken('') }
+          // 401 / server errors: keep the last known state.
+        }).catch(() => { /* offline: keep the last known state */ })
+      }
     check()
     window.addEventListener('focus', check)
     return () => { active = false; window.removeEventListener('focus', check) }
@@ -218,18 +230,18 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
   const pk = homeKey(session.employeeId, 'points')
   const dk = homeKey(session.employeeId, 'done', route, day)
   type Done = { load: boolean; deliver: boolean }
-  const [points, setPoints] = useState<Points | null>(() => readHome<Points>(pk)?.value ?? null)
+  const [points, setPoints] = useState<Points | null>(() => readHome<Points>(pk)?.value ?? remembered<Points>(pk) ?? null)
   const [pointsError, setPointsError] = useState('')
   const [pending] = useState(pendingCount)
   const [deliverPending] = useState(deliveryPendingCount)
-  const [doneState, setDoneState] = useState<{ key: string; value: Done }>(() => ({ key: dk, value: readHome<Done>(dk)?.value ?? { load: false, deliver: false } }))
+  const [doneState, setDoneState] = useState<{ key: string; value: Done }>(() => ({ key: dk, value: readHome<Done>(dk)?.value ?? remembered<Done>(dk) ?? { load: false, deliver: false } }))
   const done = doneState.key === dk ? doneState.value : { load: false, deliver: false }
   const setDone = (value: Done) => setDoneState({ key: dk, value })
   useEffect(() => {
     let alive = true, busy = false
     let pointsAt = readHome<Points>(pk)?.at ?? 0
     let doneAt = readHome<Done>(dk)?.at ?? 0
-    setDone(readHome<Done>(dk)?.value ?? { load: false, deliver: false })
+    setDone(readHome<Done>(dk)?.value ?? remembered<Done>(dk) ?? { load: false, deliver: false })
     async function refresh() {
       if (!alive || busy || document.hidden) return
       const nowDay = bangkokDate()
@@ -242,7 +254,7 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
             if (result.status === 401) { alive = false; onExpired(); return }
             if (result.info) {
               const value = { load: result.info.status === 'CONFIRMED', deliver: result.info.completed }
-              writeHome(dk, value); doneAt = Date.now(); setDone(value)
+              writeHome(dk, value); homeMemory.set(dk, value); doneAt = Date.now(); setDone(value)
             }
           }) : Promise.resolve(),
           Date.now() - pointsAt >= HOME_TTL ? postApi('/api/me', {}, session.token).then(({ status, data }) => {
@@ -251,7 +263,7 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
             if (status === 200 && typeof data.total === 'number' && Number.isFinite(data.total) && typeof data.trips === 'number' && Number.isFinite(data.trips) && Array.isArray(data.recent)) {
               const recent = data.recent.filter((r): r is Points['recent'][number] => Boolean(r) && typeof r.tripKey === 'string' && typeof r.points === 'number' && typeof r.awardedAt === 'string' && (r.note === undefined || typeof r.note === 'string'))
               const value = { total: data.total, trips: data.trips, recent }
-              writeHome(pk, value); pointsAt = Date.now(); setPoints(value); setPointsError('')
+              writeHome(pk, value); homeMemory.set(pk, value); pointsAt = Date.now(); setPoints(value); setPointsError('')
             } else setPointsError('โหลดแต้มไม่สำเร็จ')
           }) : Promise.resolve(),
         ])
@@ -424,6 +436,8 @@ function App() {
   }, [])
 
   function logout(message = '') {
+    homeMemory.clear()
+    adminAccessSeen = null
     clearHome()
     clearSession()
     clearRoute()

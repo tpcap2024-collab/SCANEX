@@ -4,6 +4,7 @@ import LoadingScanner from './components/LoadingScanner'
 import PartsList from './components/PartsList'
 import RouteScanner from './components/RouteScanner'
 import DeliveryTracking from './components/DeliveryTracking'
+import RouteMonitor from './components/RouteMonitor'
 import AdminPanel, { adminCall } from './components/AdminPanel'
 import { deliveryPendingCount, fetchDelivery } from './delivery'
 import { apiBase, clearRoute, clearSession, loadRoute, loadSession, pendingCount, postApi, saveRoute, saveSession, type Session } from './session'
@@ -18,7 +19,7 @@ function loadTheme(): Theme {
   try { return window.localStorage.getItem(themeKey) === 'light' ? 'light' : 'dark' }
   catch { return 'dark' }
 }
-type View = 'home' | 'route' | 'load' | 'deliver' | 'list' | 'tracking' | 'admin'
+type View = 'home' | 'route' | 'load' | 'deliver' | 'list' | 'tracking' | 'admin' | 'monitor'
 type Points = { total: number; trips: number; recent: { tripKey: string; points: number; awardedAt: string; note?: string }[] }
 const loginErrors: Record<string, string> = {
   invalid_login: 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง',
@@ -198,8 +199,8 @@ function PasswordSettings({ session, onBack, onExpired, theme, onThemeChange }: 
     </section>
   </main>
 }
-function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenList, onOpenTracking, onOpenAdmin, onLogout, onExpired, theme, onThemeChange }: ThemeSettings & {
-  session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onOpenDeliver: () => void; onOpenList: () => void; onOpenTracking: () => void; onOpenAdmin: () => void; onLogout: () => void; onExpired: () => void
+function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenList, onOpenTracking, onOpenAdmin, onOpenMonitor, onLogout, onExpired, theme, onThemeChange }: ThemeSettings & {
+  session: Session; route: string; onScanRoute: () => void; onOpenLoad: () => void; onOpenDeliver: () => void; onOpenList: () => void; onOpenTracking: () => void; onOpenAdmin: () => void; onOpenMonitor: () => void; onLogout: () => void; onExpired: () => void
 }) {
   const [day, setDay] = useState(bangkokDate())
   const [adminToken, setAdminToken] = useState('')
@@ -331,6 +332,10 @@ function Home({ session, route, onScanRoute, onOpenLoad, onOpenDeliver, onOpenLi
           <MenuIcon kind="report" /><span>ติดตามการจัดส่ง</span>
           {locked && <StatusMark done={false} />}
         </button>
+        {/* V28.4: Admin only - status of every Route (no Route scan needed). */}
+        {adminToken === session.token && <button type="button" onClick={() => { if (session.exp * 1000 > Date.now()) onOpenMonitor(); else onExpired() }}>
+          <MenuIcon kind="report" /><span>ติดตามทุก Route</span><small>เฉพาะ Admin</small>
+        </button>}
         {adminToken === session.token && <button type="button" onClick={() => guard(true, onOpenAdmin)}>Admin</button>}
       </nav>
       <footer className="scanex-home__footer">Scan Smart. Deliver Right.</footer>
@@ -442,6 +447,7 @@ function App() {
     }} />
   }
   const expired = () => logout('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่')
+  if (view === 'monitor') return <div className="scanex-work-theme" data-scanex-theme={theme}><RouteMonitor token={session.token} onBack={() => setView('home')} onSessionExpired={expired} /></div>
   if (view === 'admin') return <AdminPanel token={session.token} theme={theme} onBack={() => { expireHome(homeKey(session.employeeId, 'points')); setView('home') }} onExpired={expired} />
   if (view === 'route') {
     return <div className="scanex-work-theme" data-scanex-theme={theme}>{<RouteScanner onCancel={() => setView('home')} onFound={next => { saveRoute(next); setRoute(next); setView('home') }} />}</div>
@@ -465,6 +471,7 @@ function App() {
     onOpenList={() => setView('list')}
     onOpenTracking={() => setView('tracking')}
     onOpenAdmin={() => setView('admin')}
+    onOpenMonitor={() => setView('monitor')}
     onLogout={() => { if (window.confirm('ออกจากระบบ?')) logout() }}
     onExpired={expired} />
 }

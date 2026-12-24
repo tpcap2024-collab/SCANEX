@@ -234,7 +234,8 @@ createServer(async (req, res) => {
         return send(404, { error: 'not_found' })
       }
       if (typeof data.image !== 'string' || data.image.length > 300000 || (data.image && !data.image.startsWith('/9j/'))) return send(502, { error: 'invalid_response' })
-      return send(200, { ok: true, image: data.image, photoAt: typeof data.photoAt === 'string' ? data.photoAt : '' })
+      const phone = typeof data.phone === 'string' && /^[0-9 ()-]{0,24}$/.test(data.phone) ? data.phone : ''
+      return send(200, { ok: true, image: data.image, photoAt: typeof data.photoAt === 'string' ? data.photoAt : '', phone })
     }
     if (req.url === '/api/me') {
       const data = await callGas({ action: 'points', employeeId: session.sub })

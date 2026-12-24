@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { queueKey } from '../session'
-import { fetchDelivery, type DcInfo } from '../delivery'
+import { fetchDelivery, fetchTracking, type DcInfo, type DcStop } from '../delivery'
 import { bangkokDate, countParts, fetchTrip, groupByDealer, thaiDate, tripErrors, type TripInfo } from '../trip'
 import './LoadingScanner.css'
 import './DealerGroup.css'
@@ -12,6 +12,38 @@ function localPending(route: string, date: string) {
     return Array.isArray(rows) ? rows.filter(row => row && row.synced === false && row.route === route && typeof row.scannedAt === 'string' && bangkokDate(row.scannedAt) === date).length : 0
   } catch { return 0 }
 }
+// V28.6: a dealer goes under the DC where its pieces were actually dropped (DC check-in), otherwise under the DC
+// whose group (Admin > DC) lists it. A dealer that dropped only part of its load also stays in the direct list
+// with the remaining pieces.
+type DealerGroup = { dealerCode: string; items: unknown[] }
+type DcGroup<G> = { dcCode: string; name: string; dealers: { group: G; shown: number; total: number; dropped: boolean }[] }
+function splitByDc<G extends DealerGroup>(groups: G[], dcs: DcInfo[], stops: DcStop[]) {
+  const names = new Map<string, string>()
+  const dropped = new Map<string, { dcCode: string; count: number }>()
+  for (const stop of stops) {
+    if (stop.name) names.set(stop.dcCode, stop.name)
+    for (const x of stop.dealers) if (x.count > 0 && !dropped.has(x.dealerCode)) dropped.set(x.dealerCode, { dcCode: stop.dcCode, count: x.count })
+  }
+  const member = new Map<string, string>()
+  for (const dc of dcs) {
+    if (dc.name && !names.has(dc.dcCode)) names.set(dc.dcCode, dc.name)
+    for (const code of dc.dealers) if (!member.has(code)) member.set(code, dc.dcCode)
+  }
+  const byDc = new Map<string, DcGroup<G>>()
+  const direct: { group: G; remaining: number | null }[] = []
+  for (const group of groups) {
+    const total = group.items.length
+    const drop = dropped.get(group.dealerCode)
+    const dcCode = drop?.dcCode ?? member.get(group.dealerCode)
+    if (!dcCode) { direct.push({ group, remaining: null }); continue }
+    const shown = drop ? Math.min(drop.count, total) : total
+    const entry = byDc.get(dcCode) ?? { dcCode, name: names.get(dcCode) || '', dealers: [] }
+    entry.dealers.push({ group, shown, total, dropped: Boolean(drop) })
+    byDc.set(dcCode, entry)
+    if (drop && shown < total) direct.push({ group, remaining: total - shown })
+  }
+  return { dcGroups: [...byDc.values()].sort((a, b) => a.dcCode.localeCompare(b.dcCode)), direct }
+}
 export default function PartsList({ route, token, onBack, onSessionExpired }: { route: string; token: string; onBack: () => void; onSessionExpired: () => void }) {
   const today = bangkokDate()
   const [date, setDate] = useState(today)
@@ -20,6 +52,8 @@ export default function PartsList({ route, token, onBack, onSessionExpired }: { 
   const [names, setNames] = useState<Record<string, string>>({})
   // V28.3: DC groups (from DC_MEMBERS) to show dealers under their DC.
   const [dcs, setDcs] = useState<DcInfo[]>([])
+  // V28.6: DC drops of this trip (where the pieces were really left).
+  const [stops, setStops] = useState<DcStop[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -27,6 +61,7 @@ export default function PartsList({ route, token, onBack, onSessionExpired }: { 
     setLoading(true)
     setError('')
     setDcs([])
+    setStops([])
     void fetchTrip(token, route, date).then(result => {
       if (!alive) return
       setLoading(false)
@@ -39,9 +74,16 @@ export default function PartsList({ route, token, onBack, onSessionExpired }: { 
       if (!alive || !result.info) return
       const map: Record<string, string> = {}
       for (const d of result.info.dealers) if (d.name) map[d.dealerCode] = d.name
-      setNames(map)
+      setNames(prev => ({ ...map, ...prev }))
       setDcs(result.info.dcs ?? [])
-    })
+    }).catch(() => undefined)
+    void fetchTracking(token, route, date).then(result => {
+      if (!alive || !result.info) return
+      const map: Record<string, string> = {}
+      for (const st of result.info.stations) if (st.name) map[st.dealerCode] = st.name
+      setNames(prev => ({ ...map, ...prev }))
+      setStops(result.info.dcStops ?? [])
+    }).catch(() => undefined)
     return () => { alive = false }
     // Reload when the date changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -49,18 +91,14 @@ export default function PartsList({ route, token, onBack, onSessionExpired }: { 
   const items = trip?.items ?? []
   const groups = groupByDealer(items)
   const pending = localPending(route, date)
-  // V28.3: each dealer goes under the first DC whose group lists it; others are direct.
-  const owner = new Map<string, DcInfo>()
-  for (const dc of dcs) for (const code of dc.dealers) if (!owner.has(code)) owner.set(code, dc)
-  const dcGroups = dcs.map(dc => ({ dc, dealers: groups.filter(g => owner.get(g.dealerCode)?.dcCode === dc.dcCode) })).filter(x => x.dealers.length > 0)
-  const direct = groups.filter(g => !owner.has(g.dealerCode))
-  const dealerCard = (group: (typeof groups)[number], nested = false) => <details key={group.dealerCode} className={`scanex-pl__dealer${nested ? ' scanex-pl__dealer--in-dc' : ''}`}>
+  const { dcGroups, direct } = splitByDc(groups, dcs, stops)
+  const dealerCard = (group: (typeof groups)[number], qty: string, nested = false) => <details key={group.dealerCode} className={`scanex-pl__dealer${nested ? ' scanex-pl__dealer--in-dc' : ''}`}>
     <summary>
       <span className="scanex-pl__identity">
         <span className="scanex-pl__code">{group.dealerCode}</span>
         {names[group.dealerCode] && <span className="scanex-pl__name">{names[group.dealerCode]}</span>}
       </span>
-      <span className="scanex-pl__qty">{group.items.length} ชิ้น</span>
+      <span className="scanex-pl__qty">{qty}</span>
       <svg className="scanex-pl__chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
     </summary>
     <ul className="scanex-pl__parts">
@@ -95,25 +133,25 @@ export default function PartsList({ route, token, onBack, onSessionExpired }: { 
         {!loading && trip && <p className="scanex-pl__totals">{items.length} ชิ้น · {groups.length} ร้าน{dcGroups.length > 0 ? ` · ${dcGroups.length} DC` : ''}</p>}
         {pending > 0 && <p className="scanex-load__note">ยังไม่ได้ส่งจากเครื่องนี้ {pending} รายการ</p>}
         {!loading && trip && !items.length && <p className="scanex-load__empty">ไม่มีรายการ</p>}
-        {dcGroups.map(({ dc, dealers }) => {
-          const pieces = dealers.reduce((n, g) => n + g.items.length, 0)
+        {dcGroups.map(dc => {
+          const pieces = dc.dealers.reduce((n, d) => n + d.shown, 0)
           return <details key={`dc:${dc.dcCode}`} className="scanex-pl__dealer scanex-pl__dc">
             <summary>
               <span className="scanex-pl__identity">
                 <span className="scanex-pl__dctag">DC</span>
                 <span className="scanex-pl__dcname">
                   <b>{dc.name || dc.dcCode}</b>
-                  <small>{dc.name ? `${dc.dcCode} · ` : ''}{dealers.length} ร้าน</small>
+                  <small>{dc.name ? `${dc.dcCode} · ` : ''}{dc.dealers.length} ร้าน</small>
                 </span>
               </span>
               <span className="scanex-pl__qty">{pieces} ชิ้น</span>
               <svg className="scanex-pl__chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
             </summary>
-            <div className="scanex-pl__dcbody">{dealers.map(g => dealerCard(g, true))}</div>
+            <div className="scanex-pl__dcbody">{dc.dealers.map(d => dealerCard(d.group, d.dropped && d.shown < d.total ? `ดรอป ${d.shown} จาก ${d.total} ชิ้น` : `${d.shown} ชิ้น`, true))}</div>
           </details>
         })}
         {dcGroups.length > 0 && direct.length > 0 && <p className="scanex-pl__section">ส่งตรงร้าน · {direct.length} ร้าน</p>}
-        {direct.map(g => dealerCard(g))}
+        {direct.map(d => dealerCard(d.group, d.remaining === null ? `${d.group.items.length} ชิ้น` : `เหลือ ${d.remaining} ชิ้น`))}
       </section>
     </main>
   )

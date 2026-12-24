@@ -156,3 +156,21 @@
 .sx-map__credit { position:absolute; right:4px; bottom:2px; padding:1px 6px; border-radius:6px; background:#fffc; color:#334155; font-size:.65rem; pointer-events:none; }
 /* V27.5 Admin sections: Users / Geofence / DC */
 .sx-adm__section { grid-template-columns:repeat(3,1fr); }
+/* V27.6 DC dealer groups */
+.sx-dc__head { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.sx-dc__head .sx-adm__h2 { margin:0; }
+.sx-dc__head .sx-adm__h2 b { display:inline-grid; place-items:center; min-width:28px; height:24px; margin-left:4px; padding:0 8px; border-radius:999px; background:var(--av-bg); color:var(--av-fg); font-size:.85rem; }
+.sx-dc__add { display:inline-flex; align-items:center; gap:4px; color:var(--acc) !important; border-color:var(--acc); }
+.sx-dc__add svg { width:18px; height:18px; }
+.sx-dc__members, .sx-dc__options { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
+.sx-dc__members li:not(.sx-adm__muted) { display:flex; align-items:center; gap:8px; padding:8px 8px 8px 12px; min-height:52px; border-radius:12px; border:1px solid var(--line); background:var(--bg); }
+.sx-dc__members small { color:var(--warn-fg) !important; }
+.sx-dc__x { flex:none; width:40px; height:40px; display:grid; place-items:center; border-radius:10px; border:1px solid var(--line); background:transparent; color:var(--bad) !important; }
+.sx-dc__x svg { width:18px; height:18px; }
+.sx-dc__picker { max-height:calc(100dvh - 24px); grid-template-rows:auto auto auto minmax(0,1fr) auto; }
+.sx-dc__options { overflow-y:auto; max-height:52dvh; overscroll-behavior:contain; padding-right:2px; }
+.sx-dc__opt { width:100%; display:flex; align-items:center; gap:12px; min-height:56px; padding:8px 12px; text-align:left; border-radius:12px; border:1px solid var(--line); background:var(--bg); color:var(--text); }
+.sx-dc__opt.is-on { border-color:var(--acc); background:color-mix(in srgb, var(--acc) 12%, var(--bg)); }
+.sx-dc__opt i { flex:none; width:26px; height:26px; display:grid; place-items:center; border-radius:8px; border:2px solid var(--line); background:var(--card); }
+.sx-dc__opt.is-on i { background:var(--acc); border-color:var(--acc); color:var(--acc-ink); }
+.sx-dc__opt i svg { width:18px; height:18px; stroke-width:3; }

@@ -130,3 +130,27 @@
 .sx-geo__plot figcaption b { color:var(--ok); }
 .sx-geo__plot figcaption b.is-bad { color:var(--bad); }
 .sx-geo__last { color:var(--muted); text-align:center; }
+/* V27.4 Geofence map */
+.sx-geo__sum { margin:0; text-align:center; color:var(--muted); font-size:.9rem; }
+.sx-geo__sum b { color:var(--ok); }
+.sx-geo__sum b.is-bad { color:var(--bad); }
+.sx-map { display:grid; gap:8px; }
+.sx-map__tools { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.sx-map__seg { display:flex; padding:3px; border-radius:12px; border:1px solid var(--line); background:var(--bg); }
+.sx-map__seg button { min-height:38px; padding:0 14px; border:0; border-radius:9px; background:transparent; font-weight:800; }
+.sx-map__seg button.is-on { background:var(--acc); color:var(--acc-ink); }
+.sx-map__chip { min-height:40px; padding:0 12px; border-radius:999px; border:1px solid var(--line); background:var(--bg); font-weight:700; }
+.sx-map__chip.is-on { border-color:var(--acc); color:var(--acc) !important; }
+.sx-map__chip.is-pick { background:var(--warn-bg); border-color:var(--warn-fg); color:var(--warn-fg) !important; }
+.sx-map__view { position:relative; overflow:hidden; border-radius:14px; border:1px solid var(--line); background:#1f2a37; touch-action:none; user-select:none; cursor:grab; }
+.sx-map__view.is-pick { cursor:crosshair; outline:2px solid var(--warn-fg); outline-offset:-2px; }
+.sx-map__view img { position:absolute; width:256px; height:256px; max-width:none; pointer-events:none; }
+.sx-adm .sx-map__view svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; fill:none; stroke:none; }
+.sx-map__ring { fill:#38bdf833; stroke:#38bdf8; stroke-width:2.5; }
+.sx-map__view .is-in { fill:#22c55e; stroke:#fff; stroke-width:1.5; }
+.sx-map__view .is-out { fill:#ef4444; stroke:#fff; stroke-width:1.5; }
+.sx-map__pin { fill:#ef4444; stroke:#fff; stroke-width:2; }
+.sx-map__zoom { position:absolute; right:8px; top:8px; display:grid; gap:6px; }
+.sx-map__zoom button { width:40px; height:40px; border-radius:10px; border:0; background:#fffffff0; color:#0f172a !important; font-size:1.3rem; font-weight:900; box-shadow:0 2px 6px #0005; }
+.sx-map__hint { position:absolute; left:50%; top:8px; transform:translateX(-50%); padding:6px 12px; border-radius:999px; background:#000b; color:#fff; font-size:.85rem; font-weight:700; pointer-events:none; white-space:nowrap; }
+.sx-map__credit { position:absolute; right:4px; bottom:2px; padding:1px 6px; border-radius:6px; background:#fffc; color:#334155; font-size:.65rem; pointer-events:none; }

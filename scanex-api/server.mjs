@@ -108,6 +108,16 @@ function validDeliveries(list) {
 }
 // Delivery may finish after midnight: allow the loading date of today or the 2 days before.
 const deliveryDateOk = date => date <= bangkokDate() && date >= bangkokDate(-2)
+// V28.4: Admin may read (never write) older trips, up to 30 days back. Admin is checked by Apps Script.
+const ADMIN_VIEW_DAYS = 30
+const adminDateOk = date => date <= bangkokDate() && date >= bangkokDate(-ADMIN_VIEW_DAYS)
+async function isAdmin(sub) {
+  try { const d = await callGas({ action: 'admin_v27', employeeId: sub, op: 'access' }); return d?.ok === true } catch { return false }
+}
+async function viewDateOk(date, sub) {
+  if (deliveryDateOk(date)) return true
+  return adminDateOk(date) && await isAdmin(sub)
+}
 function countsReply(list) {
   return Array.isArray(list) ? list.slice(0, 5000).map(i => ({ dealerCode: String(i?.dealerCode ?? ''), partNo: String(i?.partNo ?? ''), count: Number(i?.count) || 0 })) : []
 }
@@ -129,7 +139,7 @@ function deliveryReply(data) {
     })) : [],
   }
 }
-const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync', '/api/delivery-finish', '/api/delivery-tracking', '/api/quest-photo', '/api/quest-list', '/api/quest-image', '/api/admin', '/api/my-photo'])
+const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync', '/api/delivery-finish', '/api/delivery-tracking', '/api/quest-photo', '/api/quest-list', '/api/quest-image', '/api/admin', '/api/my-photo', '/api/admin-routes'])
 let active = 0
 createServer(async (req, res) => {
   const send = (status, data) => {
@@ -322,7 +332,7 @@ createServer(async (req, res) => {
     // V26.2 report: uploaded quest photos of one trip (no image data).
     if (req.url === '/api/quest-list') {
       const p = tripParams(body)
-      if (!p || !deliveryDateOk(p.date)) return send(400, { error: 'invalid_trip' })
+      if (!p || !(await viewDateOk(p.date, session.sub))) return send(400, { error: 'invalid_trip' })
       const data = await callGas({ action: 'quest_list', employeeId: session.sub, ...p })
       if (data?.ok !== true) {
         if (data?.error === 'user_inactive') return send(401, { error: 'user_inactive' })
@@ -337,7 +347,7 @@ createServer(async (req, res) => {
     // V26.2 report: one quest photo as base64 JPEG (read from Drive by Apps Script).
     if (req.url === '/api/quest-image') {
       const p = tripParams(body)
-      if (!p || !deliveryDateOk(p.date)) return send(400, { error: 'invalid_trip' })
+      if (!p || !(await viewDateOk(p.date, session.sub))) return send(400, { error: 'invalid_trip' })
       if (typeof body?.photoId !== 'string' || !uuidPattern.test(body.photoId)) return send(400, { error: 'invalid_photo' })
       const data = await callGas({ action: 'quest_image', employeeId: session.sub, ...p, photoId: body.photoId })
       if (data?.ok !== true) {
@@ -348,10 +358,27 @@ createServer(async (req, res) => {
       if (typeof data.image !== 'string' || data.image.length > 900000 || !data.image.startsWith('/9j/')) return send(502, { error: 'invalid_response' })
       return send(200, { ok: true, image: data.image })
     }
+    // V28.4: Admin route monitor — every Route that started loading on one date (status only).
+    if (req.url === '/api/admin-routes') {
+      const date = typeof body?.date === 'string' ? body.date.trim() : ''
+      if (!datePattern.test(date) || !adminDateOk(date)) return send(400, { error: 'invalid_trip' })
+      const data = await callGas({ action: 'admin_routes', employeeId: session.sub, date })
+      if (data?.ok !== true) {
+        if (data?.error === 'forbidden') return send(403, { error: 'forbidden' })
+        if (data?.error === 'user_inactive') return send(401, { error: 'user_inactive' })
+        throw gasError(data)
+      }
+      const s = v => typeof v === 'string' ? v.slice(0, 40) : ''
+      const routes = Array.isArray(data.routes) ? data.routes.slice(0, 300).filter(x => typeof x?.route === 'string' && routePattern.test(x.route)).map(x => ({
+        route: x.route, status: ['loading', 'delivering', 'done'].includes(x.status) ? x.status : 'loading',
+        startedAt: s(x.startedAt), driverId: s(x.driverId), driverName: typeof x.driverName === 'string' ? x.driverName.slice(0, 80) : '',
+      })) : []
+      return send(200, { ok: true, routes })
+    }
     // V25.0 read-only tracking for one trip.
     if (req.url === '/api/delivery-tracking') {
       const p = tripParams(body)
-      if (!p || !deliveryDateOk(p.date)) return send(400, { error: 'invalid_trip' })
+      if (!p || !(await viewDateOk(p.date, session.sub))) return send(400, { error: 'invalid_trip' })
       const data = await callGas({ action: 'delivery_tracking', employeeId: session.sub, ...p })
       if (data?.ok !== true) {
         if (data?.error === 'user_inactive') return send(401, { error: 'user_inactive' })

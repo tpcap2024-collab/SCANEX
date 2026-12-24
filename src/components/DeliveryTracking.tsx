@@ -203,7 +203,7 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
                 <b><span className="sx-track__dctag"><Icon d={icons.dc} />DC</span>{dc.name || dc.dcCode}</b>
                 <span className="sx-track__badge">{minutes(dc.checkinAt, dc.lastDeliveredAt) || 'ดรอปแล้ว'}</span>
               </button>
-              <small>ดรอป {dc.pieces} ชิ้น · {dc.dealers.length} ร้าน{dc.plastic ? ` · ลัง ${dc.plastic} ลัง` : ''} · ฝากไว้ให้รถส่งต่อ</small>
+              <small>ดรอป {dc.pieces} ชิ้น · {dc.dealers.length} ร้าน{dc.plastic ? ` · ลัง ${dc.plastic} ลัง` : ''}</small>
               <small className="sx-track__inout">เข้า {dc.checkinAt ? clock(dc.checkinAt) : '--:--'} · ออก {dc.lastDeliveredAt ? clock(dc.lastDeliveredAt) : '--:--'}{minutes(dc.checkinAt, dc.lastDeliveredAt) ? ` · ${minutes(dc.checkinAt, dc.lastDeliveredAt)}` : ''}</small>
               {expanded && <div className="sx-track__detail">
                 <div><span>รหัส DC</span><b>{dc.dcCode}</b></div>
@@ -211,12 +211,16 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
                 <ul className="sx-track__dclist">
                   {dc.dealers.map(x => {
                     const st = info.stations.find(s => s.dealerCode === x.dealerCode)
-                    return <li key={x.dealerCode}><span>{x.dealerCode}{st?.name ? ` | ${st.name}` : ''}</span><b>{x.count} ชิ้น</b></li>
+                    const label = st?.name ? `${x.dealerCode} | ${st.name}` : x.dealerCode
+                      return <li key={x.dealerCode}>
+                        <span className="sx-track__dcdealer" title={label}>{label}</span>
+                        <b className="sx-track__dcqty">{x.count} ชิ้น</b>
+                      </li>
                   })}
                 </ul>
                 {(() => {
                   const list = quests.filter(q => q.dealerCode === dc.dcCode)
-                  if (!list.length) return <p className="sx-track__muted sx-track__qnone">ยังไม่มีรูปเควส DC</p>
+                  if (!list.length) return null
                   return <div className="sx-track__qgrid" aria-label="รูปเควส DC">
                     {list.map((q, i) => <button type="button" key={q.photoId} className="sx-track__qthumb" onClick={() => setViewer({ list, index: i })}>
                       {images[q.photoId] ? <img src={images[q.photoId]} alt={questLabel(q)} /> : <span className="sx-track__qload">กำลังโหลด…</span>}

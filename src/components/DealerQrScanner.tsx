@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { parseDealerQr } from '../delivery'
+import { parseDcQr, parseDealerQr } from '../delivery'
 import { playSound } from '../sound'
 import './LoadingScanner.css'
 // Same camera / QR reader as RouteScanner (BarcodeDetector, ZXing fallback), but accepts only
 // "SCANEX-DEALER:<code>" of a dealer that has parts in this trip.
 type QrDetector = { detect(source: CanvasImageSource): Promise<{ rawValue: string }[]> }
 type QrDetectorClass = { new (options: { formats: string[] }): QrDetector; getSupportedFormats?: () => Promise<string[]> }
-export default function DealerQrScanner({ allowed, onFound, onCancel }: { allowed: string[]; onFound: (dealerCode: string) => void; onCancel: () => void }) {
+// V28.1: optionally also accepts "SCANEX-DC:<code>" of a DC in allowedDcs (drop at DC). Without allowedDcs it works as before.
+export default function DealerQrScanner({ allowed, onFound, onCancel, allowedDcs = [], onFoundDc }: { allowed: string[]; onFound: (dealerCode: string) => void; onCancel: () => void; allowedDcs?: string[]; onFoundDc?: (dcCode: string) => void }) {
+  const dcRef = useRef({ allowedDcs, onFoundDc })
+  dcRef.current = { allowedDcs, onFoundDc }
   const videoRef = useRef<HTMLVideoElement>(null)
   const onFoundRef = useRef(onFound)
   onFoundRef.current = onFound
@@ -52,7 +55,7 @@ export default function DealerQrScanner({ allowed, onFound, onCancel }: { allowe
         }
       }
       if (!alive) return
-      setStatus('เล็ง QR ของร้านให้อยู่ในกล้อง')
+      setStatus(dcRef.current.onFoundDc && dcRef.current.allowedDcs.length ? 'เล็ง QR ของร้านหรือ DC ให้อยู่ในกล้อง' : 'เล็ง QR ของร้านให้อยู่ในกล้อง')
       let lastBad = '', lastBadAt = 0
       const canvas = document.createElement('canvas')
       while (alive) {
@@ -70,6 +73,15 @@ export default function DealerQrScanner({ allowed, onFound, onCancel }: { allowe
           }
         } catch { texts = [] }
         if (!alive || !texts.length) continue
+        const dcCodes = dcRef.current.onFoundDc ? texts.map(parseDcQr).filter(Boolean) : []
+        const dcFound = dcCodes.find(code => dcRef.current.allowedDcs.includes(code))
+        if (dcFound) {
+          setFlash('ok')
+          playSound('ok')
+          stop()
+          dcRef.current.onFoundDc?.(dcFound)
+          return
+        }
         const codes = texts.map(parseDealerQr).filter(Boolean)
         const found = codes.find(code => allowedRef.current.includes(code))
         if (found) {
@@ -83,7 +95,7 @@ export default function DealerQrScanner({ allowed, onFound, onCancel }: { allowe
         if (texts[0] !== lastBad || Date.now() - lastBadAt > 2500) {
           lastBad = texts[0]
           lastBadAt = Date.now()
-          setStatus(codes.length ? `ร้าน ${codes[0]} ไม่มีอะไหล่ในเที่ยวนี้` : 'QR นี้ไม่ใช่ QR ร้าน')
+          setStatus(dcCodes.length ? `DC ${dcCodes[0]} ไม่รับของในเที่ยวนี้` : codes.length ? `ร้าน ${codes[0]} ไม่มีอะไหล่ในเที่ยวนี้` : 'QR นี้ไม่ใช่ QR ร้าน')
           setFlash('err')
           window.setTimeout(() => setFlash(''), 700)
           playSound('err')

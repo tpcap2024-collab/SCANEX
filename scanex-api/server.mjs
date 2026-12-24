@@ -302,7 +302,8 @@ createServer(async (req, res) => {
       const needsCount = quest === 'claim' || quest === 'empty_case'
       if (typeof photoId !== 'string' || !uuidPattern.test(photoId) || !questKinds.has(quest) ||
           (needsCount ? !(Number.isInteger(count) && count >= 1 && count <= 999) : !(count === undefined || count === null)) ||
-          typeof dealerCode !== 'string' || !dealerPattern.test(dealerCode) || typeof checkinId !== 'string' || !uuidPattern.test(checkinId) ||
+          // V28.3: dealerCode may hold a DC code for a quest taken at the DC (one quest per DC stop).
+          typeof dealerCode !== 'string' || !(dealerPattern.test(dealerCode) || dcPattern.test(dealerCode)) || typeof checkinId !== 'string' || !uuidPattern.test(checkinId) ||
           !isoOk(takenAt) || !optNum(lat, 90) || !optNum(lng, 180) || !optNum(accuracy, 100000) ||
           typeof image !== 'string' || image.length < 1000 || image.length > 800000 || !image.startsWith('/9j/') || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) return send(400, { error: 'invalid_photo' })
       const data = await callGas({ action: 'quest_photo', employeeId: session.sub, ...p, photoId, quest, dealerCode, checkinId, takenAt,
@@ -328,7 +329,7 @@ createServer(async (req, res) => {
         throw gasError(data)
       }
       const photos = Array.isArray(data.photos) ? data.photos.slice(0, 500).filter(x => typeof x?.photoId === 'string' && uuidPattern.test(x.photoId) && questKinds.has(x?.quest)).map(x => ({
-        photoId: x.photoId, dealerCode: typeof x.dealerCode === 'string' && dealerPattern.test(x.dealerCode) ? x.dealerCode : '', quest: x.quest,
+        photoId: x.photoId, dealerCode: typeof x.dealerCode === 'string' && (dealerPattern.test(x.dealerCode) || dcPattern.test(x.dealerCode)) ? x.dealerCode : '', quest: x.quest,
         count: Number.isInteger(x.count) && x.count > 0 ? x.count : null, takenAt: isoOk(x.takenAt) ? x.takenAt : '', points: Number.isInteger(x.points) && x.points > 0 ? x.points : 0,
       })) : []
       return send(200, { ok: true, photos })

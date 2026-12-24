@@ -363,10 +363,17 @@ createServer(async (req, res) => {
         dealerCode: s(x?.dealerCode), name: typeof x?.name === 'string' ? x.name.slice(0, 120) : '', loaded: n(x?.loaded), delivered: n(x?.delivered),
         plasticLoaded: n(x?.plasticLoaded), plasticDelivered: n(x?.plasticDelivered), checkinAt: s(x?.checkinAt), checkinMethod: s(x?.checkinMethod),
         lastDeliveredAt: s(x?.lastDeliveredAt), completed: x?.completed === true, photos: [],
+        viaDc: n(x?.viaDc), viaDcCode: typeof x?.viaDcCode === 'string' && dcPattern.test(x.viaDcCode) ? x.viaDcCode : '',
       })) : []
       return send(200, { ok: true, status: data.status === 'CONFIRMED' ? 'CONFIRMED' : 'OPEN', loadStartedAt: s(data.loadStartedAt),
         loadConfirmedAt: s(data.loadConfirmedAt), loadedTotal: n(data.loadedTotal), plasticTotal: n(data.plasticTotal),
-        finishedAt: s(data.finishedAt), completed: data.completed === true, stations })
+        finishedAt: s(data.finishedAt), completed: data.completed === true, stations,
+        // V28.2: drop-at-DC stops of this trip.
+        dcStops: Array.isArray(data.dcStops) ? data.dcStops.slice(0, 50).filter(d => typeof d?.dcCode === 'string' && dcPattern.test(d.dcCode)).map(d => ({
+          dcCode: d.dcCode, name: typeof d.name === 'string' ? d.name.slice(0, 120) : '', checkinAt: s(d.checkinAt), checkinMethod: s(d.checkinMethod),
+          lastDeliveredAt: s(d.lastDeliveredAt), pieces: n(d.pieces), plastic: n(d.plastic),
+          dealers: Array.isArray(d.dealers) ? d.dealers.slice(0, 500).filter(x => typeof x?.dealerCode === 'string' && dealerPattern.test(x.dealerCode)).map(x => ({ dealerCode: x.dealerCode, count: n(x.count) })) : [],
+        })) : [] })
     }
     if (req.url === '/api/delivery') {
       const p = tripParams(body)

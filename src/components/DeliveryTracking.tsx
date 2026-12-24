@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { fetchTracking, type TrackingInfo, type TrackingStation } from '../delivery'
+import { fetchTracking, type DcStop, type TrackingInfo, type TrackingStation } from '../delivery'
 import { bangkokDate, thaiDate } from '../trip'
 import { fetchQuestImage, fetchQuestList, questTitle, questUnit, type QuestRecord } from '../questPhoto'
 import { postApi } from '../session'
@@ -36,6 +36,7 @@ const icons = {
   phone: 'M5 3h4l2 5-3 2a12 12 0 0 0 6 6l2-3 5 2v4a2 2 0 0 1-2 2A18 18 0 0 1 3 5a2 2 0 0 1 2-2z',
   back: 'M15 5l-7 7 7 7',
   photo: 'M4 6h4l2-2h4l2 2h4v13H4zM12 9a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
+  dc: 'M3 21V9l9-5 9 5v12M7 21v-7h10v7M7 17h10',
 }
 
 export default function DeliveryTracking({ route, token, driverName, employeeId, onBack, onSessionExpired }: Props) {
@@ -120,6 +121,15 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, quests])
   const questLabel = (q: QuestRecord) => `${questTitle[q.quest] ?? q.quest}${q.count ? ` · ${q.count} ${questUnit[q.quest] ?? ''}` : ''}`
+  // V28.2: DC stops sit among finished stops by time; dealers whose whole load was dropped at a DC appear only inside that DC card.
+  type Entry = { kind: 'dc'; t: string; dc: DcStop } | { kind: 'dealer'; t: string; s: TrackingStation }
+  const onlyViaDc = (s: TrackingStation) => s.viaDc > 0 && s.completed && s.viaDc >= s.delivered
+  const finished: Entry[] = [
+    ...(info?.dcStops ?? []).map(dc => ({ kind: 'dc' as const, t: dc.lastDeliveredAt || dc.checkinAt, dc })),
+    ...(info?.stations ?? []).filter(s => s.completed && !onlyViaDc(s)).map(s => ({ kind: 'dealer' as const, t: s.lastDeliveredAt, s })),
+  ].sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0))
+  const entries: Entry[] = [...finished, ...(info?.stations ?? []).filter(s => !s.completed).map(s => ({ kind: 'dealer' as const, t: '', s }))]
+  const dcName = (code: string) => info?.dcStops.find(d => d.dcCode === code)?.name || code
   function stationState(s: TrackingStation) {
     if (s.completed) return 'done'
     if (s.dealerCode === activeCode) return 'active'
@@ -162,7 +172,7 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
       <div className="sx-track__bar" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${percent}%` }} /></div>
       <div className="sx-track__stats">
         <div><b>{sent}/{total}</b><small>ชิ้นที่ส่งแล้ว</small></div>
-        <div><b>{storesDone}/{stores}</b><small>ร้านที่ส่งครบ</small></div>
+        <div><b>{storesDone}/{stores}</b><small>{info?.dcStops.length ? 'ร้านที่ครบ (รวมฝาก DC)' : 'ร้านที่ส่งครบ'}</small></div>
         <div><b>{sent - plasticSent}/{total - plasticTotal}</b><small>อะไหล่</small></div>
         <div><b>{plasticSent}/{plasticTotal}</b><small>ลังพลาสติก</small></div>
       </div>
@@ -180,7 +190,29 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
           <small>เริ่ม {clock(info.loadStartedAt)} · จบ {info.loadConfirmedAt ? clock(info.loadConfirmedAt) : '--:--'}</small>
           <small>ทั้งหมด {info.loadedTotal} ชิ้น{info.plasticTotal ? ` · ลัง ${info.plasticTotal} ลัง` : ''}</small>
         </li>
-        {info.stations.map(s => {
+        {entries.map(e => {
+          if (e.kind === 'dc') {
+            const dc = e.dc, key = `dc:${dc.dcCode}`, expanded = open === key
+            return <li key={key} className="done sx-track__dcstop">
+              <button type="button" className="sx-track__ev" aria-expanded={expanded} onClick={() => setOpen(expanded ? '' : key)}>
+                <b><span className="sx-track__dctag"><Icon d={icons.dc} />DC</span>{dc.name || dc.dcCode}</b>
+                <span className="sx-track__badge">ดรอป {dc.pieces} ชิ้น</span>
+              </button>
+              <small>{dc.dealers.length} ร้าน{dc.plastic ? ` · ลัง ${dc.plastic} ลัง` : ''} · ฝากไว้ให้รถส่งต่อ</small>
+              <small className="sx-track__inout">เข้า {dc.checkinAt ? clock(dc.checkinAt) : '--:--'} · ออก {dc.lastDeliveredAt ? clock(dc.lastDeliveredAt) : '--:--'}{minutes(dc.checkinAt, dc.lastDeliveredAt) ? ` · ${minutes(dc.checkinAt, dc.lastDeliveredAt)}` : ''}</small>
+              {expanded && <div className="sx-track__detail">
+                <div><span>รหัส DC</span><b>{dc.dcCode}</b></div>
+                <div><span>ยืนยันสถานที่</span><b>{methodText[dc.checkinMethod] || '--'}</b></div>
+                <ul className="sx-track__dclist">
+                  {dc.dealers.map(x => {
+                    const st = info.stations.find(s => s.dealerCode === x.dealerCode)
+                    return <li key={x.dealerCode}><span>{x.dealerCode}{st?.name ? ` | ${st.name}` : ''}</span><b>{x.count} ชิ้น</b></li>
+                  })}
+                </ul>
+              </div>}
+            </li>
+          }
+          const s = e.s
           const st = stationState(s)
           const expanded = open === s.dealerCode
           return <li key={s.dealerCode} className={st}>
@@ -188,7 +220,8 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
               <b>{s.dealerCode}{s.name ? ` | ${s.name}` : ''}</b>
               <span className="sx-track__badge">{st === 'done' ? (minutes(s.checkinAt, s.lastDeliveredAt) || 'ส่งครบ') : st === 'active' ? 'กำลังส่ง' : 'รอส่ง'}</span>
             </button>
-            <small>{st === 'wait' && !s.delivered ? `รอส่ง ${s.loaded} ชิ้น` : `ส่งแล้ว ${s.delivered}/${s.loaded} ชิ้น`}{s.plasticLoaded ? ` · ลัง ${s.plasticDelivered}/${s.plasticLoaded}` : ''}</small>
+            <small>{st === 'wait' && !s.delivered ? `รอส่ง ${s.loaded} ชิ้น` : s.viaDc ? `ส่งตรง ${s.delivered - s.viaDc} · ฝาก DC ${s.viaDc} · รวม ${s.delivered}/${s.loaded} ชิ้น` : `ส่งแล้ว ${s.delivered}/${s.loaded} ชิ้น`}{s.plasticLoaded ? ` · ลัง ${s.plasticDelivered}/${s.plasticLoaded}` : ''}</small>
+            {s.viaDc > 0 && <small className="sx-track__via">ฝากไว้ที่ {dcName(s.viaDcCode)} {s.viaDc} ชิ้น</small>}
             {(s.checkinAt || s.lastDeliveredAt) && <small className="sx-track__inout">เข้า {s.checkinAt ? clock(s.checkinAt) : '--:--'} · ออก {st === 'done' && s.lastDeliveredAt ? clock(s.lastDeliveredAt) : '--:--'}{st === 'done' && minutes(s.checkinAt, s.lastDeliveredAt) ? ` · ${minutes(s.checkinAt, s.lastDeliveredAt)}` : ''}</small>}
             {expanded && <div className="sx-track__detail">
               <div><span>เข้าร้าน</span><b>{s.checkinAt ? clock(s.checkinAt) : '--:--'}</b></div>

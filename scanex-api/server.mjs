@@ -231,16 +231,26 @@ createServer(async (req, res) => {
     }
     if (req.url === '/api/admin') {
       if (!session?.sub) return send(401, { error: 'unauthorized' })
-      const { op, target, name, phone, password, enabled, amount, reason, requestId, reference, image, dealerCode, dealerName, lat, lng, radius, active, isNew, dcCode, dcName, add, remove } = body ?? {}
-      if (!['access','list','detail','create','update','deduct','restore','photo_get','photo_set','photo_clear','geo_list','geo_detail','geo_save','dc_list','dc_save','dc_members','dc_assign'].includes(op)) return send(400, { error: 'invalid_admin_request' })
+      const { op, target, name, phone, password, enabled, amount, reason, requestId, reference, image, dealerCode, dealerName, lat, lng, radius, active, isNew, dcCode, dcName, add, remove, mode, days, from, to, expect, resume } = body ?? {}
+      if (!['access','list','detail','create','update','deduct','restore','photo_get','photo_set','photo_clear','geo_list','geo_detail','geo_save','dc_list','dc_save','dc_members','dc_assign','cleanup_preview','cleanup_run'].includes(op)) return send(400, { error: 'invalid_admin_request' })
       // V27.1: a driver photo is a small JPEG (base64), checked here and again in Apps Script.
       if (op === 'photo_set' && (typeof image !== 'string' || image.length > 300000 || !image.startsWith('/9j/') || !/^[A-Za-z0-9+/]+=*$/.test(image))) return send(400, { error: 'invalid_admin_request' })
       if (op !== 'photo_set' && image !== undefined) return send(400, { error: 'invalid_admin_request' })
+      // V28.7: manual cleanup. 'older' = older than N days (N >= 2); 'range' = from..to dates. Apps Script re-checks everything.
+      const dateOk = v => typeof v === 'string' && datePattern.test(v) && Number.isFinite(Date.parse(`${v}T00:00:00Z`))
+      const isCleanup = op === 'cleanup_preview' || op === 'cleanup_run'
+      if (isCleanup) {
+        const scopeOk = mode === 'older' ? Number.isInteger(days) && days >= 2 && days <= 3650 && from === undefined && to === undefined
+          : mode === 'range' ? dateOk(from) && dateOk(to) && from <= to && days === undefined : false
+        const runOk = op === 'cleanup_preview' || resume === true || (Number.isInteger(expect) && expect >= 0 && expect <= 5000000)
+        if (!scopeOk || !runOk) return send(400, { error: 'invalid_admin_request' })
+      }
       // V27.3: geofence fields only for geo_* operations.
       const geo = op === 'geo_detail' || op === 'geo_save' ? { dealerCode, ...(op === 'geo_save' ? { dealerName, lat, lng, radius, active, isNew } : {}) }
         : op === 'dc_save' ? { dcCode, dcName, lat, lng, radius, active, isNew }
         : op === 'dc_members' ? { dcCode } : op === 'dc_assign' ? { dcCode, add, remove } : {}
-      const data = await callGas({ action: 'admin_v27', employeeId: session.sub, op, target, name, phone, password, enabled, amount, reason, requestId, reference, ...(op === 'photo_set' ? { image } : {}), ...geo })
+      const cleanup = isCleanup ? { mode, ...(mode === 'older' ? { days } : { from, to }), ...(op === 'cleanup_run' ? (resume === true ? { resume: true } : { expect }) : {}) } : {}
+      const data = await callGas({ action: 'admin_v27', employeeId: session.sub, op, target, name, phone, password, enabled, amount, reason, requestId, reference, ...(op === 'photo_set' ? { image } : {}), ...geo, ...cleanup })
       if (data?.ok === true) {
         if (op === 'photo_get' && (typeof data.image !== 'string' || data.image.length > 300000 || (data.image && !data.image.startsWith('/9j/')))) return send(502, { error: 'admin_unavailable' })
         return send(200, data)

@@ -9,7 +9,8 @@ import './RouteMonitor.css'
 type RouteStatus = 'loading' | 'delivering' | 'done'
 type RouteRow = { route: string; status: RouteStatus; startedAt: string; driverId: string; driverName: string }
 const statusText: Record<RouteStatus, string> = { loading: 'กำลังขึ้นอะไหล่', delivering: 'กำลังจัดส่ง', done: 'จบเที่ยวแล้ว' }
-const BACK_DAYS = 30
+// V28.5: matches the 7-day data retention (older work data is exported to CSV and deleted every night).
+const BACK_DAYS = 7
 
 function shiftDay(date: string, days: number) {
   const t = Date.parse(`${date}T00:00:00Z`) + days * 86400000
@@ -82,7 +83,12 @@ export default function RouteMonitor({ token, onBack, onSessionExpired }: { toke
       <label className={date !== today ? 'is-on' : ''}>
         <span>ย้อนหลัง</span>
         <input type="date" value={date} min={minDay} max={today} aria-label="เลือกวันที่"
-          onChange={(e: { currentTarget: HTMLInputElement }) => { const v = e.currentTarget.value; if (/^\d{4}-\d\d-\d\d$/.test(v) && v >= minDay && v <= today) setDate(v) }} />
+          onChange={(e: { currentTarget: HTMLInputElement }) => {
+            const v = e.currentTarget.value
+            if (!/^\d{4}-\d\d-\d\d$/.test(v) || v > today) return
+            if (v < minDay) { setError(`นอกช่วงเก็บข้อมูล ดูย้อนหลังได้ ${BACK_DAYS} วัน`); return }
+            setError(''); setDate(v)
+          }} />
       </label>
       <button type="button" className="sx-rmon__refresh" onClick={() => void load()} disabled={busy}>{busy ? '…' : 'รีเฟรช'}</button>
     </div>
@@ -92,7 +98,7 @@ export default function RouteMonitor({ token, onBack, onSessionExpired }: { toke
     <section className="sx-rmon__table" aria-live="polite" aria-busy={busy}>
       <div className="sx-rmon__th"><span>รูท</span><span>สถานะ</span></div>
       {rows === null && <p className="sx-rmon__empty">กำลังโหลด…</p>}
-      {rows !== null && !shown.length && <p className="sx-rmon__empty">{q ? `ไม่พบรูท "${q}"` : 'ยังไม่มีรูทที่เริ่มงานในวันนี้'}</p>}
+      {rows !== null && !shown.length && <p className="sx-rmon__empty">{q ? `ไม่พบรูท "${q}"` : (date === today ? 'ยังไม่มีรูทที่เริ่มงานในวันนี้' : 'ไม่มีรูทที่เริ่มงานในวันที่เลือก')}</p>}
       {shown.map(r => <button type="button" key={r.route} className="sx-rmon__row" onClick={() => setOpen(r)} aria-label={`${r.route} ${statusText[r.status]}`}>
         <b>{r.route}</b>
         <span className={`sx-rmon__pill is-${r.status}`}>{statusText[r.status]}</span>

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'r
 import { postApi } from '../session'
 import AdminGeofence from './AdminGeofence'
 import AdminDC from './AdminDC'
+import AdminCleanup from './AdminCleanup'
 import './AdminPanel.css'
 
 // V27.0a: Admin UI redesigned for phones — list → user detail (info / points) → add user, each its own screen.
@@ -66,7 +67,7 @@ function Avatar({ u, src, lg }: { u: User; src?: string; lg?: boolean }) {
 
 export default function AdminPanel({ token, theme, onBack, onExpired }: { token: string; theme: string; onBack: () => void; onExpired: () => void }) {
   const [screen, setScreen] = useState<Screen>('list')
-  const [section, setSection] = useState<'users' | 'geo' | 'dc'>('users')
+  const [section, setSection] = useState<'users' | 'geo' | 'dc' | 'clean'>('users')
   const [tab, setTab] = useState<'info' | 'points'>('info')
   const [users, setUsers] = useState<User[]>([])
   const [form, setForm] = useState<User>(blank)
@@ -245,7 +246,11 @@ export default function AdminPanel({ token, theme, onBack, onExpired }: { token:
     <button type="button" role="tab" aria-selected={section === 'users'} className={section === 'users' ? 'is-on' : ''} onClick={() => setSection('users')}>ผู้ใช้</button>
     <button type="button" role="tab" aria-selected={section === 'geo'} className={section === 'geo' ? 'is-on' : ''} onClick={() => setSection('geo')}>Geofence</button>
     <button type="button" role="tab" aria-selected={section === 'dc'} className={section === 'dc' ? 'is-on' : ''} onClick={() => setSection('dc')}>DC</button>
+    <button type="button" role="tab" aria-selected={section === 'clean'} className={section === 'clean' ? 'is-on' : ''} onClick={() => setSection('clean')}>ลบข้อมูล</button>
   </div>
+  if (section === 'clean' && allowed) return <main className="sx-adm" data-scanex-theme={theme} lang="th">
+    <AdminCleanup callApi={call} switcher={switcher} onBack={onBack} />
+  </main>
   if (section === 'dc' && allowed) return <main className="sx-adm" data-scanex-theme={theme} lang="th">
     <AdminDC callApi={call} switcher={switcher} onBack={onBack} />
   </main>

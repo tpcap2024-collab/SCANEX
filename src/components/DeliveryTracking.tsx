@@ -117,7 +117,9 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
   }
   useEffect(() => {
     if (!open) return
-    for (const q of quests.filter(x => x.dealerCode === open)) void loadImage(q.photoId)
+    // V28.3: DC card key is 'dc:<code>'; DC quest photos are stored under the DC code.
+    const code = open.startsWith('dc:') ? open.slice(3) : open
+    for (const q of quests.filter(x => x.dealerCode === code)) void loadImage(q.photoId)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, quests])
   const questLabel = (q: QuestRecord) => `${questTitle[q.quest] ?? q.quest}${q.count ? ` · ${q.count} ${questUnit[q.quest] ?? ''}` : ''}`
@@ -209,6 +211,16 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
                     return <li key={x.dealerCode}><span>{x.dealerCode}{st?.name ? ` | ${st.name}` : ''}</span><b>{x.count} ชิ้น</b></li>
                   })}
                 </ul>
+                {(() => {
+                  const list = quests.filter(q => q.dealerCode === dc.dcCode)
+                  if (!list.length) return <p className="sx-track__muted sx-track__qnone">ยังไม่มีรูปเควส DC</p>
+                  return <div className="sx-track__qgrid" aria-label="รูปเควส DC">
+                    {list.map((q, i) => <button type="button" key={q.photoId} className="sx-track__qthumb" onClick={() => setViewer({ list, index: i })}>
+                      {images[q.photoId] ? <img src={images[q.photoId]} alt={questLabel(q)} /> : <span className="sx-track__qload">กำลังโหลด…</span>}
+                      <small>{questLabel(q)} · {clock(q.takenAt)}</small>
+                    </button>)}
+                  </div>
+                })()}
               </div>}
             </li>
           }

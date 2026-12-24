@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import GeofenceMap from './GeofenceMap'
 
 // V27.5: Admin → DC. Manages DC_MASTER (code, name, centre, radius, active) with the same satellite map as Geofence.
-type Dc = { dcCode: string; name: string; lat: number | null; lng: number | null; radius: number; active: boolean; updatedAt: string; updatedBy: string }
+// V27.6: dealer group per DC (DC_DEALER) — search the dealer list, add many at once, remove one by one.
+type Dc = { dcCode: string; name: string; lat: number | null; lng: number | null; radius: number; active: boolean; updatedAt: string; updatedBy: string; dealerCount?: number }
+type DealerOpt = { dealerCode: string; name: string; active: boolean; hasPos: boolean; dc: string }
 type Form = { dcCode: string; name: string; lat: string; lng: string; radius: string; active: boolean; isNew: boolean }
 type Props = { callApi: (payload: Record<string, unknown>) => Promise<unknown>; switcher: ReactNode; onBack: () => void }
 const blank: Form = { dcCode: '', name: '', lat: '', lng: '', radius: '300', active: true, isNew: true }
@@ -21,7 +23,7 @@ const when = (at: string) => {
 }
 
 export default function AdminDC({ callApi, switcher, onBack }: Props) {
-  const call = async (payload: Record<string, unknown>) => (await callApi(payload)) as { dcs?: Dc[] }
+  const call = async (payload: Record<string, unknown>) => (await callApi(payload)) as { dcs?: Dc[]; dealers?: DealerOpt[] }
   const [screen, setScreen] = useState<'list' | 'edit'>('list')
   const [dcs, setDcs] = useState<Dc[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -31,6 +33,12 @@ export default function AdminDC({ callApi, switcher, onBack }: Props) {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
   const [confirm, setConfirm] = useState<{ title: string; lines: string[]; action: string; run: () => void } | null>(null)
+  const [allDealers, setAllDealers] = useState<DealerOpt[]>([])
+  const [membersLoaded, setMembersLoaded] = useState(false)
+  const [picker, setPicker] = useState(false)
+  const [pickQuery, setPickQuery] = useState('')
+  const [picked, setPicked] = useState<string[]>([])
+  const [memberQuery, setMemberQuery] = useState('')
   const locked = useRef(false)
 
   useEffect(() => { if (!msg) return; const t = window.setTimeout(() => setMsg(null), 3500); return () => window.clearTimeout(t) }, [msg])
@@ -46,6 +54,39 @@ export default function AdminDC({ callApi, switcher, onBack }: Props) {
   function openDc(d: Dc) {
     setForm({ dcCode: d.dcCode, name: d.name, lat: d.lat === null ? '' : String(d.lat), lng: d.lng === null ? '' : String(d.lng), radius: String(d.radius), active: d.active, isNew: false })
     setPaste(''); setScreen('edit')
+    setAllDealers([]); setMembersLoaded(false); setMemberQuery('')
+    void run(() => loadMembers(d.dcCode))
+  }
+  async function loadMembers(dcCode: string) {
+    const r = await call({ op: 'dc_members', dcCode })
+    setAllDealers(r.dealers ?? []); setMembersLoaded(true)
+  }
+  function openPicker() { setPickQuery(''); setPicked([]); setPicker(true) }
+  function togglePick(code: string) { setPicked(p => p.includes(code) ? p.filter(x => x !== code) : [...p, code]) }
+  function addPicked() {
+    const dc = form.dcCode, codes = picked.slice()
+    if (!codes.length) return
+    const moving = allDealers.filter(d => codes.includes(d.dealerCode) && d.dc && d.dc !== dc)
+    const doAdd = () => void run(async () => {
+      await call({ op: 'dc_assign', dcCode: dc, add: codes, remove: [] })
+      setPicker(false); setPicked([])
+      await loadMembers(dc); await load()
+      setMsg({ text: `เพิ่ม ${codes.length} ร้านเข้า ${dc} แล้ว`, ok: true })
+    })
+    if (moving.length) {
+      setConfirm({ title: `ย้าย ${moving.length} ร้านจาก DC อื่น?`, lines: [moving.slice(0, 4).map(d => `${d.dealerCode} (${d.dc})`).join(', ') + (moving.length > 4 ? ` และอีก ${moving.length - 4} ร้าน` : ''), `ร้านเหล่านี้จะย้ายมาอยู่ ${dc}`], action: 'ย้ายมา DC นี้', run: doAdd })
+      return
+    }
+    doAdd()
+  }
+  function removeMember(d: DealerOpt) {
+    const dc = form.dcCode
+    setConfirm({ title: 'เอาร้านออกจาก DC?', lines: [`${d.dealerCode}${d.name ? ` · ${d.name}` : ''}`, `ออกจากกลุ่ม ${dc} (ข้อมูลร้านไม่ถูกลบ)`], action: 'เอาออก',
+      run: () => void run(async () => {
+        await call({ op: 'dc_assign', dcCode: dc, add: [], remove: [d.dealerCode] })
+        await loadMembers(dc); await load()
+        setMsg({ text: `เอา ${d.dealerCode} ออกแล้ว`, ok: true })
+      }) })
   }
   function openNew() { setForm(blank); setPaste(''); setScreen('edit') }
 
@@ -89,6 +130,15 @@ export default function AdminDC({ callApi, switcher, onBack }: Props) {
     doSave()
   }
 
+  const members = allDealers.filter(d => d.dc === form.dcCode).sort((a, b) => a.dealerCode.localeCompare(b.dealerCode))
+  const mq = memberQuery.trim().toLowerCase()
+  const shownMembers = members.filter(d => !mq || `${d.dealerCode} ${d.name}`.toLowerCase().includes(mq))
+  const pq = pickQuery.trim().toLowerCase()
+  const options = allDealers.filter(d => d.dc !== form.dcCode && (!pq || `${d.dealerCode} ${d.name}`.toLowerCase().includes(pq)))
+    .sort((a, b) => (a.dc ? 1 : 0) - (b.dc ? 1 : 0) || a.dealerCode.localeCompare(b.dealerCode))
+  const freeShown = options.filter(d => !d.dc && d.active).map(d => d.dealerCode)
+  const LIMIT = 150
+
   const back = (sub: boolean, onClick: () => void) => <button type="button" aria-label="กลับ" data-scanex-back={sub ? 'modal' : 'true'} className="sx-adm__back scanex-back-icon" onClick={onClick}>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></button>
   const icon = <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21V9l9-5 9 5v12" /><path d="M7 21v-7h10v7M7 17h10" /></svg>
@@ -112,7 +162,7 @@ export default function AdminDC({ callApi, switcher, onBack }: Props) {
             <button type="button" className={`sx-adm__user${d.active ? '' : ' is-off'}`} onClick={() => openDc(d)}>
               <span className={`sx-adm__avatar sx-geo__pin${d.lat === null ? ' is-warn' : ''}`} aria-hidden="true">{icon}</span>
               <span className="sx-adm__who"><b>{d.dcCode} · {d.name}</b>
-                <small>{d.lat === null ? 'ยังไม่มีพิกัด' : `รัศมี ${d.radius.toLocaleString('th-TH')} ม.`}{d.updatedAt ? ` · แก้ ${when(d.updatedAt)}` : ''}</small></span>
+                <small>{d.dealerCount ?? 0} ร้าน · {d.lat === null ? 'ยังไม่มีพิกัด' : `รัศมี ${d.radius.toLocaleString('th-TH')} ม.`}{d.updatedAt ? ` · แก้ ${when(d.updatedAt)}` : ''}</small></span>
               <span className="sx-adm__tags">
                 {d.lat === null && <span className="sx-adm__tag is-warn">ไม่มีพิกัด</span>}
                 {!d.active && <span className="sx-adm__tag is-off">ปิด</span>}
@@ -165,8 +215,61 @@ export default function AdminDC({ callApi, switcher, onBack }: Props) {
         </section>
         <button className="sx-adm__primary" disabled={busy} type="submit">{busy ? 'กำลังบันทึก…' : form.isNew ? 'เพิ่ม DC' : 'บันทึก DC'}</button>
       </form>
+      {form.isNew
+        ? <p className="sx-adm__card sx-adm__muted">บันทึก DC ก่อน แล้วจึงเพิ่ม Dealer เข้ากลุ่มได้</p>
+        : <section className="sx-adm__card sx-adm__form">
+          <div className="sx-dc__head">
+            <h2 className="sx-adm__h2">Dealer ในกลุ่มนี้ <b>{members.length}</b></h2>
+            <button type="button" className="sx-adm__ghost sx-dc__add" disabled={busy || !membersLoaded} onClick={openPicker}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>เพิ่ม Dealer</button>
+          </div>
+          {members.length > 8 && <div className="sx-adm__search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></svg>
+            <input type="search" placeholder="ค้นหาในกลุ่ม" aria-label="ค้นหา Dealer ในกลุ่ม" value={memberQuery} onChange={e => setMemberQuery(e.target.value)} />
+          </div>}
+          {!membersLoaded && <p className="sx-adm__muted">กำลังโหลดรายชื่อ…</p>}
+          {membersLoaded && <ul className="sx-dc__members">
+            {shownMembers.map(d => <li key={d.dealerCode}>
+              <span className="sx-adm__who"><b>{d.dealerCode}{d.name ? ` · ${d.name}` : ''}</b>
+                {(!d.hasPos || !d.active) && <small>{!d.active ? 'ปิดใช้งาน' : 'ยังไม่มีพิกัด'}</small>}</span>
+              <button type="button" className="sx-dc__x" aria-label={`เอา ${d.dealerCode} ออก`} disabled={busy} onClick={() => removeMember(d)}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
+            </li>)}
+            {!members.length && <li className="sx-adm__muted">ยังไม่มี Dealer ในกลุ่ม กด “เพิ่ม Dealer”</li>}
+            {members.length > 0 && !shownMembers.length && <li className="sx-adm__muted">ไม่พบร้านที่ค้นหา</li>}
+          </ul>}
+        </section>}
     </>}
 
+    {picker && <div className="sx-adm__modal" role="dialog" aria-modal="true" aria-labelledby="sx-dc-pick">
+      <div className="sx-adm__sheet sx-dc__picker">
+        <h2 id="sx-dc-pick">เพิ่ม Dealer เข้า {form.dcCode}</h2>
+        <div className="sx-adm__search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></svg>
+          <input type="search" autoFocus placeholder="ค้นหารหัสหรือชื่อร้าน" aria-label="ค้นหา Dealer" value={pickQuery} onChange={e => setPickQuery(e.target.value)} />
+        </div>
+        {freeShown.length > 1 && <button type="button" className="sx-adm__ghost" onClick={() => setPicked(p => [...new Set([...p, ...freeShown.slice(0, 500)])])}>
+          เลือกร้านที่ยังไม่มี DC ทั้งหมด ({Math.min(freeShown.length, 500)})</button>}
+        <ul className="sx-dc__options">
+          {options.slice(0, LIMIT).map(d => {
+            const on = picked.includes(d.dealerCode)
+            return <li key={d.dealerCode}>
+              <button type="button" role="checkbox" aria-checked={on} className={`sx-dc__opt${on ? ' is-on' : ''}`} onClick={() => togglePick(d.dealerCode)}>
+                <i aria-hidden="true">{on && <svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10" /></svg>}</i>
+                <span className="sx-adm__who"><b>{d.dealerCode}{d.name ? ` · ${d.name}` : ''}</b>
+                  {(d.dc || !d.hasPos || !d.active) && <small>{[d.dc && `อยู่ DC ${d.dc}`, !d.active && 'ปิดใช้งาน', !d.hasPos && 'ไม่มีพิกัด'].filter(Boolean).join(' · ')}</small>}</span>
+              </button>
+            </li>
+          })}
+          {!options.length && <li className="sx-adm__muted">{allDealers.length ? 'ไม่พบร้านที่ค้นหา' : 'ยังไม่มี Dealer ใน DEALER_MASTER'}</li>}
+          {options.length > LIMIT && <li className="sx-adm__muted">แสดง {LIMIT} จาก {options.length} ร้าน พิมพ์ค้นหาเพื่อกรอง</li>}
+        </ul>
+        <div className="sx-adm__row">
+          <button type="button" data-scanex-back="modal" className="sx-adm__ghost" onClick={() => setPicker(false)}>ยกเลิก</button>
+          <button type="button" className="sx-adm__primary" disabled={busy || !picked.length} onClick={addPicked}>{picked.length ? `เพิ่ม ${picked.length} ร้าน` : 'เลือกร้าน'}</button>
+        </div>
+      </div>
+    </div>}
     {msg && <div className={`sx-adm__toast${msg.ok ? ' is-ok' : ' is-bad'}`} role="status" aria-live="polite">{msg.text}</div>}
     {confirm && <div className="sx-adm__modal" role="dialog" aria-modal="true" aria-labelledby="sx-dc-confirm">
       <div className="sx-adm__sheet">

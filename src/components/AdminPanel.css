@@ -154,3 +154,5 @@
 .sx-map__zoom button { width:40px; height:40px; border-radius:10px; border:0; background:#fffffff0; color:#0f172a !important; font-size:1.3rem; font-weight:900; box-shadow:0 2px 6px #0005; }
 .sx-map__hint { position:absolute; left:50%; top:8px; transform:translateX(-50%); padding:6px 12px; border-radius:999px; background:#000b; color:#fff; font-size:.85rem; font-weight:700; pointer-events:none; white-space:nowrap; }
 .sx-map__credit { position:absolute; right:4px; bottom:2px; padding:1px 6px; border-radius:6px; background:#fffc; color:#334155; font-size:.65rem; pointer-events:none; }
+/* V27.5 Admin sections: Users / Geofence / DC */
+.sx-adm__section { grid-template-columns:repeat(3,1fr); }

@@ -87,6 +87,7 @@ function tripReply(data) {
 // ---- Delivery ----
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const dealerPattern = /^[0-9]{5}[A-Z]$/
+const dcPattern = /^[A-Z0-9-]{2,12}$/
 const partPattern = /^[A-Z0-9]{5}-[A-Z0-9]{5}$/
 const isoPattern = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
 const questKinds = new Set(['arrival', 'unloaded', 'claim', 'empty_case'])
@@ -94,7 +95,9 @@ const isoOk = v => typeof v === 'string' && isoPattern.test(v) && Number.isFinit
 const optNum = (v, max) => v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= max)
 function validCheckins(list) {
   return Array.isArray(list) && list.length <= 50 && list.every(c => c && typeof c.id === 'string' && uuidPattern.test(c.id) &&
-    typeof c.dealerCode === 'string' && dealerPattern.test(c.dealerCode) && ['QR', 'GPS', 'GPS_OUT'].includes(c.method) && isoOk(c.checkedAt) &&
+    // V28.1: dealer check-in (dealerCode) or DC check-in (dcCode).
+    (c.dcCode !== undefined ? (typeof c.dcCode === 'string' && dcPattern.test(c.dcCode) && c.dealerCode === undefined)
+      : (typeof c.dealerCode === 'string' && dealerPattern.test(c.dealerCode))) && ['QR', 'GPS', 'GPS_OUT'].includes(c.method) && isoOk(c.checkedAt) &&
     optNum(c.lat, 90) && optNum(c.lng, 180) && optNum(c.accuracy, 100000))
 }
 function validDeliveries(list) {
@@ -117,6 +120,13 @@ function deliveryReply(data) {
   return {
     status: data?.status === 'CONFIRMED' ? 'CONFIRMED' : 'OPEN', loaded: countsReply(data?.loaded), delivered: countsReply(data?.delivered),
     dealers, completed: data?.completed === true, awarded: data?.awarded === true,
+    // V28.1: DCs that may receive this trip's goods (drop at DC).
+    dcs: Array.isArray(data?.dcs) ? data.dcs.slice(0, 50).filter(d => typeof d?.dcCode === 'string' && dcPattern.test(d.dcCode)).map(d => ({
+      dcCode: d.dcCode, name: String(d?.name ?? '').slice(0, 120),
+      lat: typeof d?.lat === 'number' ? d.lat : null, lng: typeof d?.lng === 'number' ? d.lng : null,
+      radius: typeof d?.radius === 'number' ? d.radius : 300,
+      dealers: Array.isArray(d?.dealers) ? d.dealers.filter(x => typeof x === 'string' && dealerPattern.test(x)).slice(0, 500) : [],
+    })) : [],
   }
 }
 const routes = new Set(['/api/login', '/api/me', '/api/change-password', '/api/loading-ocr-sync', '/api/loading-delete', '/api/loading-clear', '/api/trip', '/api/trip-confirm', '/api/delivery', '/api/delivery-sync', '/api/delivery-finish', '/api/delivery-tracking', '/api/quest-photo', '/api/quest-list', '/api/quest-image', '/api/admin', '/api/my-photo'])
@@ -374,7 +384,7 @@ createServer(async (req, res) => {
       const p = tripParams(body)
       if (!p || !deliveryDateOk(p.date)) return send(400, { error: 'invalid_trip' })
       if (!validCheckins(body?.checkins) || !validDeliveries(body?.rows)) return send(400, { error: 'invalid_rows' })
-      const checkins = body.checkins.map(({ id, dealerCode, method, checkedAt, lat, lng, accuracy }) => ({ id, dealerCode, method, checkedAt, lat: lat ?? null, lng: lng ?? null, accuracy: accuracy ?? null }))
+      const checkins = body.checkins.map(({ id, dealerCode, dcCode, method, checkedAt, lat, lng, accuracy }) => ({ id, ...(dcCode !== undefined ? { dcCode } : { dealerCode }), method, checkedAt, lat: lat ?? null, lng: lng ?? null, accuracy: accuracy ?? null }))
       const rows = body.rows.map(({ id, dealerCode, partNo, deliveredAt, checkinId, originalPartNo }) => ({ id, dealerCode, partNo, deliveredAt, checkinId: checkinId ?? '', originalPartNo }))
       const data = await callGas({ action: 'delivery_sync', employeeId: session.sub, ...p, checkins, rows })
       if (data?.ok !== true) {

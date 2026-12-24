@@ -54,10 +54,18 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
   const date = bangkokDate()
   // V27.1: driver's own profile photo (set by Admin); cached for this browser session.
   const [avatar, setAvatar] = useState(() => { try { return sessionStorage.getItem(`scanex-avatar:${employeeId}`) ?? '' } catch { return '' } })
+  // V27.2: phone saved by Admin → call button.
+  const [phone, setPhone] = useState(() => { try { return sessionStorage.getItem(`scanex-phone:${employeeId}`) ?? '' } catch { return '' } })
+  const telHref = phone.replace(/[^0-9]/g, '')
   useEffect(() => {
     let alive = true
     postApi('/api/my-photo', {}, token).then(({ status, data }) => {
       const img = (data as { image?: unknown } | null)?.image
+      const tel = (data as { phone?: unknown } | null)?.phone
+      if (alive && status === 200 && typeof tel === 'string') {
+        setPhone(tel)
+        try { if (tel) sessionStorage.setItem(`scanex-phone:${employeeId}`, tel); else sessionStorage.removeItem(`scanex-phone:${employeeId}`) } catch { /* ignore */ }
+      }
       if (!alive || status !== 200 || typeof img !== 'string') return
       setAvatar(img)
       try { if (img) sessionStorage.setItem(`scanex-avatar:${employeeId}`, img); else sessionStorage.removeItem(`scanex-avatar:${employeeId}`) } catch { /* storage full */ }
@@ -143,8 +151,10 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
 
     <section className="sx-track__card sx-track__driver">
       <span className="sx-track__avatar" style={avatar ? { overflow: 'hidden', padding: 0 } : undefined}>{avatar ? <img src={`data:image/jpeg;base64,${avatar}`} alt={`รูป ${driverName}`} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', borderRadius: 'inherit' }} /> : <Icon d={icons.user} />}</span>
-      <div><b>{driverName}</b><small>Driver · รหัส {employeeId}</small></div>
-      <button type="button" className="sx-track__phone" disabled aria-label="ยังไม่มีเบอร์โทรศัพท์" title="ยังไม่มีเบอร์โทรศัพท์"><Icon d={icons.phone} /></button>
+      <div><b>{driverName}</b><small>Driver · รหัส {employeeId}{phone ? ` · ${phone}` : ''}</small></div>
+      {telHref.length >= 9
+        ? <a className="sx-track__phone" href={`tel:${telHref}`} aria-label={`โทร ${phone}`} title={phone} style={{ display: 'grid', placeItems: 'center', textDecoration: 'none' }}><Icon d={icons.phone} /></a>
+        : <button type="button" className="sx-track__phone" disabled aria-label="ยังไม่มีเบอร์โทรศัพท์" title="ยังไม่มีเบอร์โทรศัพท์"><Icon d={icons.phone} /></button>}
     </section>
 
     <section className="sx-track__card">

@@ -278,7 +278,10 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     setNotice('')
     setStatus('')
     setMode('scan')
-    setQuestPop('')
+    // V28.3: one arrival quest for the DC itself (not for each dealer dropped here).
+    const shot = questPhotos.some(p => p.dealerCode === dcCode && p.date === dateRef.current && p.quest === 'arrival' && p.status !== 'refused')
+    setQuestPop(shot ? 'mini' : 'open')
+    if (!shot) { try { navigator.vibrate?.(60) } catch { /* not supported */ } }
   }
   function onQrFoundDc(dcCode: string) {
     const id = crypto.randomUUID()
@@ -674,7 +677,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
         if (res.ok) {
           await putPhoto({ ...p, status: 'sent', points: res.points, image: '' })
           if (res.points > 0) { playSound('ok'); try { navigator.vibrate?.([40, 60, 40]) } catch { /* not supported */ } toast(res.points, 'เควสสำเร็จ!') }
-          else toast(0, `ส่งรูปร้าน ${p.dealerCode} แล้ว`)
+          else toast(0, `ส่งรูป ${p.dealerCode} แล้ว`)
         } else if (res.status === 400 || res.status === 403) {
           await putPhoto({ ...p, status: 'refused', reason: res.error, image: '' })
           toast(0, 'ระบบไม่รับรูปนี้ ถ่ายใหม่ได้')
@@ -700,7 +703,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     if (!h || !kind) { setQuestKind(null); return }
     const pos = await getPosition(8000)
     const photo: QuestPhoto = {
-      id: crypto.randomUUID(), route, date: dateRef.current, dealerCode: h.dealerCode, quest: kind, checkinId: h.checkinId,
+      id: crypto.randomUUID(), route, date: dateRef.current, dealerCode: h.dcCode || h.dealerCode, quest: kind, checkinId: h.checkinId,
       takenAt: new Date().toISOString(), ...(pos.ok ? { lat: pos.lat, lng: pos.lng, accuracy: Math.round(pos.accuracy) } : {}),
       ...(questNeedsCount(kind) && count ? { count } : {}),
       image, status: 'pending', points: 0,
@@ -760,9 +763,10 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
       allowedDcs={(info?.dcs ?? []).map(x => x.dcCode)} onFoundDc={onQrFoundDc} />
   }
   if (questKind && mode === 'scan' && here) {
-    const dn = dealers.find(x => x.dealerCode === here.dealerCode)?.name ?? ''
-    return <QuestCamera title={`เควส${questTitle[questKind]} ${here.dealerCode}`} hint={questHint[questKind]}
-      stamp={[`SCANEX · ${questTitle[questKind]}`, `${here.dealerCode}${dn ? ` ${dn}` : ''}`, `Route ${route}`]}
+    const spot = here.dcCode ? `DC ${here.dcCode}` : here.dealerCode
+    const dn = here.dcCode ? here.dcName ?? '' : dealers.find(x => x.dealerCode === here.dealerCode)?.name ?? ''
+    return <QuestCamera title={`เควส${questTitle[questKind]} ${spot}`} hint={here.dcCode && questKind === 'arrival' ? 'ถ่ายหน้าทางเข้า DC ให้เห็นป้าย DC' : questHint[questKind]}
+      stamp={[`SCANEX · ${questTitle[questKind]}`, `${spot}${dn ? ` ${dn}` : ''}`, `Route ${route}`]}
       countLabel={questNeedsCount(questKind) ? 'จำนวน' : undefined} countUnit={questUnit[questKind]}
       onCancel={() => setQuestKind(null)} onCapture={saveQuestPhoto} />
   }
@@ -795,6 +799,30 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             <span className="scanex-chip">{methodText[here.method]} · {thaiTime(here.at)}</span>
           </header>
           {here.dcName && <p className="scanex-deliver__name">{here.dcName}</p>}
+          {(() => {
+            // V28.3: arrival quest of the DC (same pop-up as a dealer).
+            const shot = latestShot(here.dcCode ?? '', 'arrival')
+            const state = !shot ? 'todo' : shot.status === 'pending' ? 'pending' : shot.points > 0 ? 'won' : 'sent'
+            const uploading = shot?.id === uploadingId
+            return <>
+              {questPop === 'open' && state === 'todo' && !scanning && <div className="sx-quest-pop" role="dialog" aria-label="เควสใหม่">
+                <div className="sx-quest-pop__head"><span className="sx-quest-pop__tag">🎯 เควสใหม่!</span><span className="sx-quest-pop__reward">+{questPoints.arrival} แต้ม ⭐</span></div>
+                <strong className="sx-quest-pop__title">📍 ถ่ายหน้าทางเข้า DC</strong>
+                <small className="sx-quest-pop__hint">ให้เห็นป้าย DC {here.dcCode}</small>
+                <div className="sx-quest-pop__actions">
+                  <button type="button" className="sx-quest-pop__go" disabled={finishing} onClick={() => openQuest('arrival')}>📷 ถ่ายเลย</button>
+                  <button type="button" className="sx-quest-pop__later" onClick={() => setQuestPop('mini')}>ไว้ทีหลัง</button>
+                </div>
+                <i className="sx-quest-pop__timer" aria-hidden="true" />
+              </div>}
+              {questPop !== '' && !(questPop === 'open' && state === 'todo') && !scanning && <button type="button" className={`sx-quest-badge is-${state}`} disabled={state !== 'todo'} onClick={() => setQuestPop('open')}>
+                {state === 'todo' ? `🎯 เควส +${questPoints.arrival}` : state === 'pending' ? (uploading ? '⬆️ กำลังอัปโหลด…' : '⏳ รออัปโหลด') : '✓ อัปโหลดแล้ว'}
+              </button>}
+            </>
+          })()}
+          {questToast && <div className={`sx-quest-toast${questToast.points > 0 ? ' is-win' : ''}`} role="status" aria-live="polite">
+            {questToast.points > 0 ? <><span className="sx-quest-toast__stars" aria-hidden="true">✦ ✧ ✦</span><b>⭐ +{questToast.points} แต้ม!</b><small>{questToast.text}</small></> : <small>{questToast.text}</small>}
+          </div>}
           <div className="scanex-camera-mode" hidden={!scanning}>
             <div className="scanex-loading__stage scanex-camera-mode__stage">
               <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
@@ -824,6 +852,17 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
           <div className="scanex-deliver__bar" aria-hidden="true"><span style={{ width: `${gNeed ? Math.round(gHave * 100 / gNeed) : 0}%` }} /></div>
           <p className="sx-dcdrop__hint">ดรอปเฉพาะของที่จะฝากไว้ที่ DC ที่เหลือส่งตรงร้านได้ตามปกติ</p>
           {dcRefused.length > 0 && <p className="scanex-load__msg">ระบบไม่รับ {dcRefused.length} รายการ: {dcRefused.map(r => `${r.dealerCode} ${r.partNo} (${rejectText[r.rejected ?? ''] ?? r.rejected})`).join(', ')}</p>}
+          {(() => {
+            const shots = questPhotos.filter(p => p.dealerCode === here.dcCode).sort((a, b) => b.takenAt.localeCompare(a.takenAt))
+            if (!shots.length) return null
+            return <ul className="sx-qlist" aria-label="รูปเควสของ DC นี้">
+              {shots.map(p => { const st = photoStatus(p); return <li key={p.id}>
+                <span className="sx-qlist__name">📷 {questTitle[p.quest] ?? p.quest}{p.count ? ` · ${p.count} ${questUnit[p.quest] ?? ''}` : ''}<small>{thaiTime(p.takenAt)}</small></span>
+                <span className={`sx-qlist__st ${st.cls}`}>{st.text}</span>
+                {p.status === 'pending' && p.id !== uploadingId && <button type="button" className="sx-qlist__retry" onClick={() => void syncQuest()}>ส่งอีกครั้ง</button>}
+              </li> })}
+            </ul>
+          })()}
           <ul className="sx-dcdrop__list">
             {inGroup.map(x => {
               const full = x.have >= x.need
@@ -838,9 +877,34 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
         </section>
         <footer className="scanex-load__foot">
           {syncMsg && <p className="scanex-load__msg" role="alert">{syncMsg}</p>}
-          <button type="button" className="scanex-load__confirm" onClick={leaveDealer}>เสร็จที่ DC · กลับหน้ารวม</button>
+          <button type="button" className="scanex-load__confirm" onClick={() => { stopCamera(); setQuestPop(''); setShopConfirm('done'); void syncNow() }}>เสร็จที่ DC</button>
           {(syncing || waiting > 0) && <small>{syncing ? 'กำลังส่งข้อมูล…' : `รอส่งข้อมูล ${waiting} รายการ`}</small>}
         </footer>
+        {shopConfirm === 'done' && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-dc-done" style={{ background: '#0a1424' }}>
+          <div style={{ display: 'grid', justifyItems: 'center', gap: 12, width: 'min(100%, 420px)', textAlign: 'center', maxHeight: '94dvh', overflowY: 'auto' }}>
+            <DoneMark />
+            <strong id="scanex-dc-done" style={doneText}>ดรอปที่ DC แล้ว</strong>
+            <span style={{ fontSize: '1.2rem', fontWeight: 700 }}>DC {here.dcCode}{here.dcName ? ` · ${here.dcName}` : ''}</span>
+            <span style={{ color: '#b7c9df', fontWeight: 600 }}>กลุ่มนี้ {gHave}/{gNeed} ชิ้น</span>
+            <div className="sx-qleave" role="group" aria-label="เควสก่อนออกจาก DC">
+              <div className="sx-qleave__head"><span className="sx-quest-pop__tag">🎯 เควสก่อนออกจาก DC</span><small>ถ้าไม่มีข้ามได้</small></div>
+              {(['unloaded', 'claim', 'empty_case'] as QuestKind[]).map(kind => {
+                const shot = latestShot(here.dcCode ?? '', kind)
+                const st = shot ? photoStatus(shot) : null
+                return <div key={kind} className={`sx-qleave__item${shot ? ' is-shot' : ''}`}>
+                  <span className="sx-qleave__copy">
+                    <b>{kind === 'unloaded' ? '📦' : kind === 'claim' ? '🔧' : '🗃️'} {questTitle[kind]}</b>
+                    {st ? <small className={`sx-qlist__st ${st.cls}`}>{shot?.count ? `${shot.count} ${questUnit[kind] ?? ''} · ` : ''}{st.text}</small>
+                      : <small>{kind === 'unloaded' ? 'ถ่ายกองอะไหล่ที่ดรอปไว้ที่ DC' : `ถ่ายรูป + ระบุจำนวน${questUnit[kind] ?? ''}`}</small>}
+                  </span>
+                  <button type="button" className="sx-qleave__go" onClick={() => openQuest(kind)}>{shot ? 'ถ่ายใหม่' : `📷 +${questPoints[kind]}`}</button>
+                </div>
+              })}
+            </div>
+            <button type="button" className="scanex-load__confirm" style={{ width: '100%', marginTop: 12 }} onClick={leaveDealer}>กลับหน้ารวม</button>
+            <button type="button" className="scanex-load__ghost" style={{ width: '100%' }} onClick={() => setShopConfirm('')}>สแกนต่อที่ DC</button>
+          </div>
+        </div>}
       </main>
     )
   }

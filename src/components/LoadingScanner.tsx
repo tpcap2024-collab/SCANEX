@@ -1288,8 +1288,11 @@ export default function LoadingScanner({ route, token, onBack, onNext, onSession
       {(stage === 'review' || stage === 'saving') && review && <div className="scanex-modal" role="dialog" aria-modal="true" aria-labelledby="scanex-confirm-title" style={{ background: '#0a1424' }}>
         <div style={{ display: 'grid', justifyItems: 'center', gap: 10, width: 'min(100%, 420px)', textAlign: 'center' }}>
           <strong id="scanex-confirm-title" style={{ fontSize: 'clamp(1.6rem, 8vw, 2.2rem)' }}>ยืนยันขึ้นอะไหล่ครบ?</strong>
-          <span style={{ color: '#75e6ff', fontSize: 'clamp(3.5rem, 20vw, 5rem)', fontWeight: 900, lineHeight: 1.1 }}>{review.length}</span>
-          <span style={{ fontSize: '1.3rem', fontWeight: 700 }}>ชิ้น · {reviewGroups.length} ร้าน</span>
+          <span style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'center', gap: 10, lineHeight: 1.1 }}>
+            <span style={{ color: '#75e6ff', fontSize: 'clamp(3.5rem, 20vw, 5rem)', fontWeight: 900 }}>{review.length}</span>
+            <span style={{ fontSize: 'clamp(1.5rem, 7vw, 2rem)', fontWeight: 800 }}>ชิ้น</span>
+          </span>
+          <span style={{ fontSize: '1.3rem', fontWeight: 700 }}>{reviewGroups.length} ร้าน</span>
           {message && <p className="scanex-load__msg">{message}</p>}
           <div className="scanex-load__row" style={{ width: '100%', marginTop: 16 }}>
             <button type="button" className="scanex-load__ghost" style={backButtonStyle} disabled={stage === 'saving'} onClick={() => { setReview(null); setStage('idle'); setMessage('') }}>กลับไปตรวจ</button>

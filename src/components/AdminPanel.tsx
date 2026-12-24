@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { postApi } from '../session'
+import AdminGeofence from './AdminGeofence'
 import './AdminPanel.css'
 
 // V27.0a: Admin UI redesigned for phones — list → user detail (info / points) → add user, each its own screen.
@@ -19,7 +20,7 @@ const emptyDetail = { total: 0, adjustments: [] as Adjustment[] }
 const reasonPresets = ['สแกนไม่ครบ', 'ส่งผิดร้าน', 'รูปเควสไม่ถูกต้อง', 'ไม่ยืนยันงาน']
 const amountPresets = [1, 5, 10]
 const errors: Record<string, string> = {
-  conflict: 'รหัสพนักงานนี้มีอยู่แล้ว หรือรายการซ้ำ', invalid_admin_request: 'ข้อมูลไม่ถูกต้อง หรือแต้มไม่พอ',
+  conflict: 'รหัสนี้มีอยู่แล้ว หรือรายการซ้ำ', invalid_admin_request: 'ข้อมูลไม่ถูกต้อง หรือแต้มไม่พอ',
   already_restored: 'รายการนี้คืนแต้มแล้ว', not_found: 'ไม่พบรายการ', busy_retry: 'ระบบกำลังทำงาน กรุณาลองใหม่',
 }
 const when = (at: string) => {
@@ -64,6 +65,7 @@ function Avatar({ u, src, lg }: { u: User; src?: string; lg?: boolean }) {
 
 export default function AdminPanel({ token, theme, onBack, onExpired }: { token: string; theme: string; onBack: () => void; onExpired: () => void }) {
   const [screen, setScreen] = useState<Screen>('list')
+  const [section, setSection] = useState<'users' | 'geo'>('users')
   const [tab, setTab] = useState<'info' | 'points'>('info')
   const [users, setUsers] = useState<User[]>([])
   const [form, setForm] = useState<User>(blank)
@@ -237,6 +239,15 @@ export default function AdminPanel({ token, theme, onBack, onExpired }: { token:
   const editingAdmin = screen === 'user' && form.role === 'ADMIN'
   const restoring = detail.adjustments.find(x => x.id === reference)
 
+  // V27.3: top-level switch between Users and Geofence (shown on list screens only).
+  const switcher = <div className="sx-adm__tabs sx-adm__section" role="tablist" aria-label="เมนู Admin">
+    <button type="button" role="tab" aria-selected={section === 'users'} className={section === 'users' ? 'is-on' : ''} onClick={() => setSection('users')}>ผู้ใช้และแต้ม</button>
+    <button type="button" role="tab" aria-selected={section === 'geo'} className={section === 'geo' ? 'is-on' : ''} onClick={() => setSection('geo')}>Geofence</button>
+  </div>
+  if (section === 'geo' && allowed) return <main className="sx-adm" data-scanex-theme={theme} lang="th">
+    <AdminGeofence callApi={call} switcher={switcher} onBack={onBack} />
+  </main>
+
   return <main className="sx-adm" data-scanex-theme={theme} lang="th">
     {screen === 'list' && <>
       <header className="sx-adm__bar">
@@ -249,6 +260,7 @@ export default function AdminPanel({ token, theme, onBack, onExpired }: { token:
       {!allowed && loaded === false && busy && <p className="sx-adm__muted">กำลังโหลด…</p>}
       {!allowed && !busy && <div className="sx-adm__empty"><p>{msg?.text ?? 'โหลดข้อมูลไม่สำเร็จ'}</p><button type="button" className="sx-adm__primary" onClick={() => void run(load)}>ลองใหม่</button></div>}
       {allowed && <>
+        {switcher}
         <div className="sx-adm__search">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></svg>
           <input type="search" placeholder="ค้นหารหัส ชื่อ หรือเบอร์โทร" aria-label="ค้นหาผู้ใช้" value={query} onChange={e => setQuery(e.target.value)} />

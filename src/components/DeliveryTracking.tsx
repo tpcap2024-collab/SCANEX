@@ -6,7 +6,8 @@ import { postApi } from '../session'
 import './DeliveryTracking.css'
 import './DeliveryTrackingQuest.css'
 
-type Props = { route: string; token: string; driverName: string; employeeId: string; onBack: () => void; onSessionExpired: () => void }
+// V28.4: day + adminView let Admin open any Route/date from the route monitor (read-only).
+type Props = { route: string; token: string; driverName: string; employeeId: string; onBack: () => void; onSessionExpired: () => void; day?: string; adminView?: boolean }
 
 function parse(at: string) {
   const t = Date.parse(at)
@@ -39,7 +40,7 @@ const icons = {
   dc: 'M3 21V9l9-5 9 5v12M7 21v-7h10v7M7 17h10',
 }
 
-export default function DeliveryTracking({ route, token, driverName, employeeId, onBack, onSessionExpired }: Props) {
+export default function DeliveryTracking({ route, token, driverName, employeeId, onBack, onSessionExpired, day, adminView = false }: Props) {
   const [info, setInfo] = useState<TrackingInfo | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -52,13 +53,15 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
   const [viewer, setViewer] = useState<{ list: QuestRecord[]; index: number } | null>(null)
   const loadingImg = useRef(new Set<string>())
   const running = useRef(false)
-  const date = bangkokDate()
+  const date = day ?? bangkokDate()
   // V27.1: driver's own profile photo (set by Admin); cached for this browser session.
   const [avatar, setAvatar] = useState(() => { try { return sessionStorage.getItem(`scanex-avatar:${employeeId}`) ?? '' } catch { return '' } })
   // V27.2: phone saved by Admin → call button.
   const [phone, setPhone] = useState(() => { try { return sessionStorage.getItem(`scanex-phone:${employeeId}`) ?? '' } catch { return '' } })
   const telHref = phone.replace(/[^0-9]/g, '')
   useEffect(() => {
+    // V28.4: /api/my-photo is the signed-in user's own photo — not the driver of this Route.
+    if (adminView) return
     let alive = true
     postApi('/api/my-photo', {}, token).then(({ status, data }) => {
       const img = (data as { image?: unknown } | null)?.image
@@ -72,7 +75,7 @@ export default function DeliveryTracking({ route, token, driverName, employeeId,
       try { if (img) sessionStorage.setItem(`scanex-avatar:${employeeId}`, img); else sessionStorage.removeItem(`scanex-avatar:${employeeId}`) } catch { /* storage full */ }
     }).catch(() => { /* keep icon */ })
     return () => { alive = false }
-  }, [token, employeeId])
+  }, [token, employeeId, adminView])
 
   const load = useCallback(async () => {
     if (running.current) return

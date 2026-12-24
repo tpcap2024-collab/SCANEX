@@ -16,7 +16,7 @@ import { cameraError, cameraHeight, cameraWidth, createOcrWorker, startLabelExit
 import { playSound, unlockSounds, type Sound } from '../sound'
 import { bangkokDate, thaiDate, thaiTime } from '../trip'
 import {
-  deliveryErrors, distanceM, fetchDelivery, getPosition, gpsErrors, loadQueue, rejectText, saveQueue, sendDelivery,
+  dcAt, deliveryErrors, distanceM, fetchDelivery, getPosition, gpsErrors, loadQueue, rejectText, saveQueue, sendDelivery,
   type Checkin, type CheckinMethod, type DeliveryInfo, type DeliveryQueue, type DeliveryRow,
 } from '../delivery'
 // Big QR check-in button (main way to confirm the dealer).
@@ -44,7 +44,8 @@ function DoneMark() {
   return <span aria-hidden="true" style={{ display: 'grid', placeItems: 'center', width: 'min(52vw, 220px)', aspectRatio: '1', borderRadius: '50%', background: 'rgba(34, 197, 94, .16)', border: '6px solid #22c55e', color: '#22c55e', fontSize: 'min(34vw, 140px)', fontWeight: 900, lineHeight: 1 }}>✓</span>
 }
 type Mode = 'home' | 'qr' | 'scan'
-type Here = { dealerCode: string; checkinId: string; method: CheckinMethod; at: string }
+// V28.1: at a DC, dealerCode is '' and dcCode + dealers (the DC group) are set.
+type Here = { dealerCode: string; checkinId: string; method: CheckinMethod; at: string; dcCode?: string; dcName?: string; dealers?: string[] }
 type Flash = '' | Sound
 // Same label still in view within this time is not counted again (same as the loading page).
 const sameLabelHoldMs = 100
@@ -243,7 +244,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
           checkins: now.checkins.map(c => okCheckins.has(c.id) ? { ...c, synced: true } : c),
           rows: now.rows.map(r => okRows.has(r.id) ? { ...r, synced: true } : refused.has(r.id) ? { ...r, rejected: refused.get(r.id) } : r),
         })
-        if (dateRef.current === day) setInfo(res.info)
+        if (dateRef.current === day) { const next = res.info; setInfo(prev => ({ ...next, dcs: next.dcs.length ? next.dcs : prev?.dcs ?? [] })) } // V28.1: sync replies carry no DC list
         if (refused.size) {
           playSound('err')
           setSyncMsg(`ระบบไม่รับ ${refused.size} รายการ: ${rejectText[[...refused.values()][0]] ?? 'ระบบไม่รับ'}`)
@@ -270,6 +271,24 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     setQuestPop(shot ? 'mini' : 'open')
     if (!shot) { try { navigator.vibrate?.(60) } catch { /* not supported */ } }
   }
+  // V28.1: drop at DC. Pieces of every dealer in the DC group can be scanned here.
+  function enterDc(dcCode: string, method: CheckinMethod, checkinId: string) {
+    const dc = infoRef.current?.dcs.find(x => x.dcCode === dcCode)
+    setHere({ dealerCode: '', dcCode, dcName: dc?.name ?? '', dealers: dc?.dealers ?? [], checkinId, method, at: new Date().toISOString() })
+    setNotice('')
+    setStatus('')
+    setMode('scan')
+    setQuestPop('')
+  }
+  function onQrFoundDc(dcCode: string) {
+    const id = crypto.randomUUID()
+    const base: Checkin = { id, route, date, dealerCode: '', dcCode, method: 'QR', checkedAt: new Date().toISOString(), synced: false }
+    enterDc(dcCode, 'QR', id)
+    void getPosition(10000).then(pos => {
+      addCheckin(pos.ok ? { ...base, lat: pos.lat, lng: pos.lng, accuracy: Math.round(pos.accuracy) } : base)
+      void syncNow()
+    })
+  }
   // QR is the main check-in. GPS is recorded at the same time (not blocking) to measure accuracy.
   function onQrFound(dealerCode: string) {
     const id = crypto.randomUUID()
@@ -285,7 +304,8 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     if (gpsBusy || !info) return
     unlockSounds()
     const withCoords = info.dealers.filter(d => d.lat !== null && d.lng !== null)
-    if (!withCoords.length) { setNotice('ร้านในเที่ยวนี้ยังไม่มีพิกัด ให้ใช้ QR ร้าน'); playSound('err'); return }
+    const dcCoords = info.dcs.filter(d => d.lat !== null && d.lng !== null)
+    if (!withCoords.length && !dcCoords.length) { setNotice('ร้านในเที่ยวนี้ยังไม่มีพิกัด ให้ใช้ QR ร้าน'); playSound('err'); return }
     setGpsBusy(true)
     setNotice('กำลังหาตำแหน่ง GPS…')
     const pos = await getPosition(15000)
@@ -295,6 +315,16 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     const near = withCoords.map(d => ({ d, m: distanceM(pos.lat, pos.lng, d.lat as number, d.lng as number) })).sort((a, b) => a.m - b.m)[0]
     const accuracy = Math.round(pos.accuracy)
     const id = crypto.randomUUID()
+    // V28.1: inside a DC geofence (and not closer inside a dealer's) = drop at DC.
+    const dcHit = dcAt(dcCoords, pos.lat, pos.lng)
+    if (dcHit && !(near && near.m <= near.d.radius && near.m < dcHit.distance)) {
+      addCheckin({ id, route, date, dealerCode: '', dcCode: dcHit.dc.dcCode, method: 'GPS', checkedAt: new Date().toISOString(), lat: pos.lat, lng: pos.lng, accuracy, synced: false })
+      void syncNow()
+      playSound('ok')
+      enterDc(dcHit.dc.dcCode, 'GPS', id)
+      return
+    }
+    if (!near) { setNotice('ไม่อยู่ในพิกัด DC ที่กำหนด'); playSound('err'); return }
     const inside = near.m <= near.d.radius
     addCheckin({ id, route, date, dealerCode: near.d.dealerCode, method: inside ? 'GPS' : 'GPS_OUT', checkedAt: new Date().toISOString(), lat: pos.lat, lng: pos.lng, accuracy, synced: false })
     void syncNow()
@@ -326,7 +356,10 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     const h = hereRef.current
     if (!h) return
     const day = dateRef.current
-    if (reading.dealerCode !== h.dealerCode) {
+    // V28.1: at a DC any dealer of this trip is accepted; outside the DC group it is recorded with a warning.
+    const atDc = Boolean(h.dcCode)
+    const outsideGroup = atDc && !(h.dealers ?? []).includes(reading.dealerCode)
+    if (!atDc && reading.dealerCode !== h.dealerCode) {
       signal('err')
       setStatus(`✕ ของร้าน ${reading.dealerCode} ไม่ใช่ร้านนี้ (${h.dealerCode})`)
       return
@@ -337,22 +370,28 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     if (!need) {
       const candidates = [...loaded].flatMap(([k, count]) => {
         const [dealer, part] = k.split('|')
-        return dealer === h.dealerCode && count > (done.get(k) ?? 0) && oneDifferent(part, reading.partNo) ? [part] : []
+        return dealer === reading.dealerCode && count > (done.get(k) ?? 0) && oneDifferent(part, reading.partNo) ? [part] : []
       }).sort()
       signal('err')
-      if (candidates.length) {
+      // OCR correction needs a dealer check-in; at a DC only report it.
+      if (candidates.length && !atDc) {
         stopCamera()
         setSimilar({ scanned: reading.partNo, candidates })
         setStatus('พบรายการใกล้เคียง กรุณาตรวจสอบฉลาก')
-      } else setStatus(`✕ ${reading.partNo} ไม่มีในรายการขึ้นรถของร้านนี้`)
+      } else setStatus(candidates.length ? `✕ ${reading.partNo} ไม่ตรงรายการ ใกล้เคียง ${candidates.join(', ')} ตรวจฉลาก` : `✕ ${reading.partNo} ไม่มีในรายการขึ้นรถ${atDc ? ` ของร้าน ${reading.dealerCode}` : 'ของร้านนี้'}`)
       return
     }
     if (have >= need) { signal('dup'); setStatus(`ส่งครบแล้ว ${reading.partNo} (${have}/${need})`); return }
     const row: DeliveryRow = { id: crypto.randomUUID(), route, date: day, dealerCode: reading.dealerCode, partNo: reading.partNo, deliveredAt: new Date().toISOString(), checkinId: h.checkinId, synced: false }
     const q = queueRef.current
     writeQueue({ ...q, rows: [...q.rows, row] })
-    signal('ok')
-    setStatus(`✓ ส่งแล้ว ${reading.partNo} (${have + 1}/${need})`)
+    if (outsideGroup) {
+      signal('dup')
+      setStatus(`⚠ ${reading.dealerCode} ไม่อยู่ในกลุ่ม ${h.dcCode} · บันทึกแล้ว ${reading.partNo} (${have + 1}/${need})`)
+    } else {
+      signal('ok')
+      setStatus(`✓ ส่งแล้ว${atDc ? ` ${reading.dealerCode}` : ''} ${reading.partNo} (${have + 1}/${need})`)
+    }
     void syncNow()
   }
   // Same flow as the loading page: two frames must agree, and a label must leave the view before it counts again.
@@ -439,7 +478,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             plasticPrevious = ''
             const h = hereRef.current
             if (!h) continue
-            if (code !== h.dealerCode) {
+            if (!h.dcCode && code !== h.dealerCode) {
               if (plasticWrong !== code) { plasticWrong = code; signal('err'); setStatus(`✕ ลังของร้าน ${code} ไม่ใช่ร้านนี้ (${h.dealerCode})`) }
               continue
             }
@@ -453,8 +492,8 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
             const row: DeliveryRow = { id: crypto.randomUUID(), route, date: day, dealerCode: code, partNo: 'PLASTIC-CASE', deliveredAt: new Date().toISOString(), checkinId: h.checkinId, synced: false }
             const q = queueRef.current
             writeQueue({ ...q, rows: [...q.rows, row] })
-            signal('ok')
-            setStatus(`✓ ส่งลังแล้ว ${code} (${have + 1}/${need}) · เลื่อนไปลังถัดไป`)
+            if (h.dcCode && !(h.dealers ?? []).includes(code)) { signal('dup'); setStatus(`⚠ ${code} ไม่อยู่ในกลุ่ม ${h.dcCode} · บันทึกลังแล้ว (${have + 1}/${need})`) }
+            else { signal('ok'); setStatus(`✓ ส่งลังแล้ว ${code} (${have + 1}/${need}) · เลื่อนไปลังถัดไป`) }
             void syncNow()
           } catch {
             if (currentPlastic()) { plasticPrevious = ''; plasticEmpty = 0; setStatus('เล็งฉลากลังให้อยู่ในกรอบ') }
@@ -717,7 +756,8 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
   }
   useEffect(()=>{if(mode==='scan' && here && dealers.some(d=>d.dealerCode===here.dealerCode && d.need>0 && d.have>=d.need)) stopCamera()},[mode,here,totalDone,totalLoaded])
   if (mode === 'qr') {
-    return <DealerQrScanner allowed={dealers.filter(d => d.need > 0).map(d => d.dealerCode)} onCancel={() => setMode('home')} onFound={onQrFound} />
+    return <DealerQrScanner allowed={dealers.filter(d => d.need > 0).map(d => d.dealerCode)} onCancel={() => setMode('home')} onFound={onQrFound}
+      allowedDcs={(info?.dcs ?? []).map(x => x.dcCode)} onFoundDc={onQrFoundDc} />
   }
   if (questKind && mode === 'scan' && here) {
     const dn = dealers.find(x => x.dealerCode === here.dealerCode)?.name ?? ''
@@ -740,6 +780,70 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
     : flash === 'dup' ? { background: 'rgba(234,138,22,.55)', color: '#fff' }
       : flash === 'err' ? { background: 'rgba(220,38,38,.55)', color: '#fff' }
         : { background: 'rgba(0,0,0,0)', color: 'transparent' }
+  // V28.1: drop at DC — one stop for many dealers; counts per dealer of the DC group.
+  if (mode === 'scan' && here && here.dcCode) {
+    const group = new Set(here.dealers ?? [])
+    const inGroup = dealers.filter(x => group.has(x.dealerCode) && x.need > 0)
+    const gNeed = inGroup.reduce((n, x) => n + x.need, 0), gHave = inGroup.reduce((n, x) => n + x.have, 0)
+    const dcRefused = refused.filter(r => queue.checkins.some(c => c.id === r.checkinId && c.dcCode === here.dcCode))
+    return (
+      <main className="scanex-loading scanex-load" lang="th">
+        <div className="scanex-load__top">
+          <header className="scanex-load__bar">
+            <button data-scanex-back="true" aria-label="กลับ" type="button" className="scanex-load__back scanex-back-icon" disabled={finishing} onClick={leaveDealer}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></button>
+            <h1>ส่งที่ DC {here.dcCode}</h1>
+            <span className="scanex-chip">{methodText[here.method]} · {thaiTime(here.at)}</span>
+          </header>
+          {here.dcName && <p className="scanex-deliver__name">{here.dcName}</p>}
+          <div className="scanex-camera-mode" hidden={!scanning}>
+            <div className="scanex-loading__stage scanex-camera-mode__stage">
+              <video ref={videoRef} autoPlay muted playsInline aria-label="กล้อง" />
+              <div ref={guideRef} className="scanex-loading__guide" style={{ top: '50%', bottom: 'auto', aspectRatio: '2 / 1', transform: 'translateY(-50%)', boxSizing: 'border-box', borderColor: flash === 'ok' ? '#22c55e' : flash === 'dup' ? '#f59e0b' : undefined }} aria-hidden="true" />
+              <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: '3.5rem', fontWeight: 800, transition: 'background .15s', pointerEvents: 'none', ...flashStyle }}>{flash === 'dup' ? '⚠' : flash === 'err' ? '✕' : '✓'}</div>
+              {scanning && <div className="scanex-camera-mode__overlay"><ScanModeSelector value={scanMode} onChange={selectScanMode} disabled={finishing || refocusing} /></div>}
+            </div>
+          </div>
+          {(scanning || status) && <p className="scanex-load__status" role="status" aria-live="polite">{status}</p>}
+          {scanning
+            ? <div className="scanex-load__row" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 3fr) minmax(0, 1fr)', gap: 4 }}>
+                <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, fontSize: 'clamp(10px, 3vw, 14px)', whiteSpace: 'nowrap', background: '#b91c1c', color: '#fff' }} onClick={stopCamera}>หยุดสแกน</button>
+                <button type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#0284c7', color: '#fff' }} disabled={refocusing || finishing} onClick={() => void resetAndRefocus()}>{refocusing ? 'กำลังโฟกัส…' : 'ตรวจจับ'}</button>
+                <button disabled={!torchAvailable} type="button" style={{ width: '100%', minWidth: 0, minHeight: 48, padding: 0, background: '#facc15', color: '#111827', fontSize: 'clamp(10px, 3vw, 14px)', whiteSpace: 'nowrap' }} aria-pressed={torchOn} onClick={() => void toggleTorch()}>{torchOn ? 'ปิดไฟ' : 'เปิดไฟ'}</button>
+              </div>
+            : <button type="button" onClick={() => void startCamera()} style={qrStyle}>
+                <CameraIcon />
+                <span style={{ fontSize: '1.2rem' }}>เริ่มสแกน</span>
+                <small style={{ margin: 0, color: '#0b3a52', fontWeight: 600 }}>สแกนของทุกร้านที่จะดรอปไว้ที่ DC</small>
+              </button>}
+        </div>
+        <section className="scanex-load__body" aria-label="ร้านในกลุ่ม DC">
+          <p style={{ margin: '4px 0', fontWeight: 700 }}>
+            <span>กลุ่ม {here.dcCode} {gHave}/{gNeed} ชิ้น</span>
+            <span style={{ color: '#b7c9df', fontWeight: 600 }}> · ทั้ง Route {totalDone}/{totalLoaded}</span>
+          </p>
+          <div className="scanex-deliver__bar" aria-hidden="true"><span style={{ width: `${gNeed ? Math.round(gHave * 100 / gNeed) : 0}%` }} /></div>
+          <p className="sx-dcdrop__hint">ดรอปเฉพาะของที่จะฝากไว้ที่ DC ที่เหลือส่งตรงร้านได้ตามปกติ</p>
+          {dcRefused.length > 0 && <p className="scanex-load__msg">ระบบไม่รับ {dcRefused.length} รายการ: {dcRefused.map(r => `${r.dealerCode} ${r.partNo} (${rejectText[r.rejected ?? ''] ?? r.rejected})`).join(', ')}</p>}
+          <ul className="sx-dcdrop__list">
+            {inGroup.map(x => {
+              const full = x.have >= x.need
+              return <li key={x.dealerCode} className={full ? 'is-done' : ''}>
+                <span className="sx-dcdrop__who"><b>{x.dealerCode}</b>{x.name && <small>{x.name}</small>}</span>
+                <span className="scanex-group__count scanex-dg__count">{x.have}/{x.need}</span>
+                <span className={full ? 'scanex-tag is-ok' : 'scanex-tag is-wait'}>{full ? 'ครบ' : `เหลือ ${x.need - x.have}`}</span>
+              </li>
+            })}
+            {!inGroup.length && <li className="sx-dcdrop__empty">ไม่มีร้านในกลุ่ม DC นี้ที่อยู่ในเที่ยว · ถ้าสแกนจะบันทึกพร้อมคำเตือน</li>}
+          </ul>
+        </section>
+        <footer className="scanex-load__foot">
+          {syncMsg && <p className="scanex-load__msg" role="alert">{syncMsg}</p>}
+          <button type="button" className="scanex-load__confirm" onClick={leaveDealer}>เสร็จที่ DC · กลับหน้ารวม</button>
+          {(syncing || waiting > 0) && <small>{syncing ? 'กำลังส่งข้อมูล…' : `รอส่งข้อมูล ${waiting} รายการ`}</small>}
+        </footer>
+      </main>
+    )
+  }
   if (mode === 'scan' && here) {
     const d = dealers.find(x => x.dealerCode === here.dealerCode)
     const shopRefused = refused.filter(r => r.dealerCode === here.dealerCode)
@@ -927,7 +1031,7 @@ export default function DeliveryScanner({ route, token, onBack, onSessionExpired
         {canDeliver && !readyFinish && <div className="scanex-dh__actions">
           <button type="button" className="scanex-dh__qr" onClick={() => { unlockSounds(); setNotice(''); setMode('qr') }}>
             <QrIcon />
-            <span className="scanex-dh__qr-copy"><strong>สแกน QR ร้าน</strong><small>ถึงร้านแล้วสแกนก่อนส่ง</small></span>
+            <span className="scanex-dh__qr-copy"><strong>{(info?.dcs.length ?? 0) > 0 ? 'สแกน QR ร้าน / DC' : 'สแกน QR ร้าน'}</strong><small>ถึงร้านหรือ DC แล้วสแกนก่อนส่ง</small></span>
           </button>
           <button type="button" className="scanex-dh__gps" disabled={gpsBusy} onClick={() => void checkinByGps()}>
             <LocationIcon /><span>{gpsBusy ? 'กำลังหาตำแหน่ง…' : 'ไม่มี QR / QR เสีย · ใช้ GPS'}</span>

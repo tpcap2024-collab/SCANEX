@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import GeofenceMap from './GeofenceMap'
 
 // V27.3: Admin → Geofence. Edits DEALER_MASTER (centre, radius, active) used by GPS check-in.
 type Dealer = { dealerCode: string; name: string; lat: number | null; lng: number | null; radius: number; active: boolean; qr: number; gps: number; out: number }
@@ -31,29 +32,12 @@ const when = (at: string) => {
   return Number.isFinite(t) ? new Intl.DateTimeFormat('th-TH', { timeZone: 'Asia/Bangkok', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).format(t) : ''
 }
 
-function Plot({ lat, lng, radius, points }: { lat: number; lng: number; radius: number; points: Point[] }) {
-  const pts = points.map(p => ({ ...p, ...meters(lat, lng, p.lat, p.lng) }))
-  const far = Math.max(radius * 1.25, ...pts.map(p => Math.hypot(p.x, p.y) * 1.1))
-  const extent = Math.min(far, Math.max(radius * 4, 400))
-  const k = 130 / extent, r = radius * k
-  const inside = pts.filter(p => Math.hypot(p.x, p.y) <= radius).length
-  return <figure className="sx-geo__plot">
-    <svg viewBox="-140 -140 280 280" role="img" aria-label={`วงรัศมี ${radius} เมตร และจุดเช็กอิน ${pts.length} จุด`}>
-      <circle cx="0" cy="0" r={r} className="sx-geo__ring" />
-      <line x1="-6" y1="0" x2="6" y2="0" className="sx-geo__cross" /><line x1="0" y1="-6" x2="0" y2="6" className="sx-geo__cross" />
-      {pts.map((p, i) => {
-        const x = Math.max(-136, Math.min(136, p.x * k)), y = Math.max(-136, Math.min(136, -p.y * k))
-        const cls = Math.hypot(p.x, p.y) <= radius ? 'is-in' : 'is-out'
-        return p.method === 'QR'
-          ? <rect key={i} x={x - 4} y={y - 4} width="8" height="8" className={cls} />
-          : <circle key={i} cx={x} cy={y} r="4.5" className={cls} />
-      })}
-      <text x="0" y={Math.min(132, r + 14)} textAnchor="middle" className="sx-geo__label">{radius} ม.</text>
-    </svg>
-    <figcaption>{pts.length
-      ? <>เช็กอิน {pts.length} ครั้งล่าสุด · อยู่ในวง <b>{inside}</b> · นอกวง <b className="is-bad">{pts.length - inside}</b><br /><small>■ QR  ● GPS · สีเขียว = ในวง, สีแดง = นอกวง</small></>
-      : 'ยังไม่มีประวัติเช็กอินที่มีพิกัด'}</figcaption>
-  </figure>
+// V27.4: check-in summary under the map.
+function Summary({ lat, lng, radius, points }: { lat: number; lng: number; radius: number; points: Point[] }) {
+  const inside = points.filter(p => { const m = meters(lat, lng, p.lat, p.lng); return Math.hypot(m.x, m.y) <= radius }).length
+  return <p className="sx-geo__sum">{points.length
+    ? <>เช็กอิน {points.length} ครั้งล่าสุด · อยู่ในวง <b>{inside}</b> · นอกวง <b className="is-bad">{points.length - inside}</b><br /><small>■ QR  ● GPS · สีเขียว = ในวง, สีแดง = นอกวง</small></>
+    : 'ยังไม่มีประวัติเช็กอินที่มีพิกัด'}</p>
 }
 
 export default function AdminGeofence({ callApi, switcher, onBack }: Props) {
@@ -199,6 +183,10 @@ export default function AdminGeofence({ callApi, switcher, onBack }: Props) {
 
         <section className="sx-adm__card sx-adm__form">
           <h2 className="sx-adm__h2">จุดศูนย์กลาง</h2>
+          <GeofenceMap key={form.dealerCode || 'new'} lat={coordsValid ? lat : null} lng={coordsValid ? lng : null}
+            radius={Number.isFinite(radius) && radius >= 20 ? Math.min(5000, Math.round(radius)) : 150} points={points}
+            fallback={suggest ?? points[0] ?? { lat: 13.7563, lng: 100.5018 }}
+            onPick={(la, ln) => setForm(f => ({ ...f, lat: fix6(la), lng: fix6(ln) }))} />
           <button type="button" className="sx-adm__primary sx-geo__here" disabled={locating} onClick={useHere}>{pin}{locating ? 'กำลังอ่าน GPS…' : 'ใช้ตำแหน่งปัจจุบัน (ยืนอยู่ที่ร้าน)'}</button>
           {suggest && <div className="sx-geo__suggest">
             <span><b>ตำแหน่งจากเช็กอิน QR {suggest.count} ครั้ง</b><small>{fix6(suggest.lat)}, {fix6(suggest.lng)}{suggestGap !== null ? ` · ห่างจากค่าปัจจุบัน ${suggestGap} ม.` : ''}</small></span>
@@ -222,8 +210,7 @@ export default function AdminGeofence({ callApi, switcher, onBack }: Props) {
           <h2 className="sx-adm__h2">รัศมีเช็กอิน GPS</h2>
           <div className="sx-adm__chips">{radiusPresets.map(r => <button key={r} type="button" className={form.radius === String(r) ? 'is-on' : ''} onClick={() => setForm({ ...form, radius: String(r) })}>{r} ม.</button>)}</div>
           <label>หรือระบุเอง (เมตร)<input type="number" inputMode="numeric" min={20} max={5000} step={1} value={form.radius} onChange={e => setForm({ ...form, radius: e.target.value })} /></label>
-          {coordsValid && Number.isFinite(radius) && radius >= 20 && <Plot lat={lat!} lng={lng!} radius={Math.min(5000, Math.round(radius))} points={points} />}
-          {!coordsValid && points.length > 0 && <p className="sx-adm__muted">ใส่พิกัดเพื่อดูวงรัศมีเทียบกับจุดเช็กอิน</p>}
+          {coordsValid && Number.isFinite(radius) && radius >= 20 && <Summary lat={lat!} lng={lng!} radius={Math.min(5000, Math.round(radius))} points={points} />}
           {points[0] && <small className="sx-geo__last">เช็กอินล่าสุด {when(points[0].at)} ({points[0].method}{points[0].accuracy !== null ? ` ±${points[0].accuracy} ม.` : ''})</small>}
         </section>
 

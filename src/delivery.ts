@@ -123,10 +123,14 @@ export function getPosition(timeoutMs: number): Promise<Position> {
 export type TrackingStation = {
   dealerCode: string; name: string; loaded: number; delivered: number; plasticLoaded: number; plasticDelivered: number
   checkinAt: string; checkinMethod: string; lastDeliveredAt: string; completed: boolean; photos: string[]
+  // V28.2: pieces of this dealer dropped at a DC (counted in delivered).
+  viaDc: number; viaDcCode: string
 }
+// V28.2: one drop-at-DC stop on the timeline.
+export type DcStop = { dcCode: string; name: string; checkinAt: string; checkinMethod: string; lastDeliveredAt: string; pieces: number; plastic: number; dealers: { dealerCode: string; count: number }[] }
 export type TrackingInfo = {
   status: 'OPEN' | 'CONFIRMED'; loadStartedAt: string; loadConfirmedAt: string; loadedTotal: number; plasticTotal: number
-  finishedAt: string; completed: boolean; stations: TrackingStation[]
+  finishedAt: string; completed: boolean; stations: TrackingStation[]; dcStops: DcStop[]
 }
 const str = (v: unknown) => typeof v === 'string' ? v : ''
 const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0
@@ -138,9 +142,15 @@ export async function fetchTracking(token: string, route: string, date: string):
     plasticLoaded: num(x.plasticLoaded), plasticDelivered: num(x.plasticDelivered), checkinAt: str(x.checkinAt),
     checkinMethod: str(x.checkinMethod), lastDeliveredAt: str(x.lastDeliveredAt), completed: x.completed === true,
     photos: Array.isArray(x.photos) ? x.photos.filter((p): p is string => typeof p === 'string' && /^https:\/\//.test(p)).slice(0, 10) : [],
+    viaDc: num(x.viaDc), viaDcCode: str(x.viaDcCode),
   })) : []
   return { status, error: '', info: {
     status: data.status === 'CONFIRMED' ? 'CONFIRMED' : 'OPEN', loadStartedAt: str(data.loadStartedAt), loadConfirmedAt: str(data.loadConfirmedAt),
     loadedTotal: num(data.loadedTotal), plasticTotal: num(data.plasticTotal), finishedAt: str(data.finishedAt), completed: data.completed === true, stations,
+    dcStops: Array.isArray(data.dcStops) ? data.dcStops.slice(0, 50).map((x: Record<string, unknown>) => ({
+      dcCode: str(x.dcCode), name: str(x.name), checkinAt: str(x.checkinAt), checkinMethod: str(x.checkinMethod), lastDeliveredAt: str(x.lastDeliveredAt),
+      pieces: num(x.pieces), plastic: num(x.plastic),
+      dealers: Array.isArray(x.dealers) ? x.dealers.slice(0, 500).map((y: Record<string, unknown>) => ({ dealerCode: str(y.dealerCode), count: num(y.count) })) : [],
+    })).filter((x: DcStop) => x.dcCode) : [],
   } }
 }

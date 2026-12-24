@@ -211,12 +211,14 @@ createServer(async (req, res) => {
     }
     if (req.url === '/api/admin') {
       if (!session?.sub) return send(401, { error: 'unauthorized' })
-      const { op, target, name, phone, password, enabled, amount, reason, requestId, reference, image } = body ?? {}
-      if (!['access','list','detail','create','update','deduct','restore','photo_get','photo_set','photo_clear'].includes(op)) return send(400, { error: 'invalid_admin_request' })
+      const { op, target, name, phone, password, enabled, amount, reason, requestId, reference, image, dealerCode, dealerName, lat, lng, radius, active, isNew } = body ?? {}
+      if (!['access','list','detail','create','update','deduct','restore','photo_get','photo_set','photo_clear','geo_list','geo_detail','geo_save'].includes(op)) return send(400, { error: 'invalid_admin_request' })
       // V27.1: a driver photo is a small JPEG (base64), checked here and again in Apps Script.
       if (op === 'photo_set' && (typeof image !== 'string' || image.length > 300000 || !image.startsWith('/9j/') || !/^[A-Za-z0-9+/]+=*$/.test(image))) return send(400, { error: 'invalid_admin_request' })
       if (op !== 'photo_set' && image !== undefined) return send(400, { error: 'invalid_admin_request' })
-      const data = await callGas({ action: 'admin_v27', employeeId: session.sub, op, target, name, phone, password, enabled, amount, reason, requestId, reference, ...(op === 'photo_set' ? { image } : {}) })
+      // V27.3: geofence fields only for geo_* operations.
+      const geo = op === 'geo_detail' || op === 'geo_save' ? { dealerCode, ...(op === 'geo_save' ? { dealerName, lat, lng, radius, active, isNew } : {}) } : {}
+      const data = await callGas({ action: 'admin_v27', employeeId: session.sub, op, target, name, phone, password, enabled, amount, reason, requestId, reference, ...(op === 'photo_set' ? { image } : {}), ...geo })
       if (data?.ok === true) {
         if (op === 'photo_get' && (typeof data.image !== 'string' || data.image.length > 300000 || (data.image && !data.image.startsWith('/9j/')))) return send(502, { error: 'admin_unavailable' })
         return send(200, data)

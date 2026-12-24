@@ -93,7 +93,7 @@
 .scanex-parts-list .scanex-pl__code { border-radius: 6px; background: #455e7a; color: var(--pl-ink); overflow-wrap: anywhere; max-width: 100%; box-sizing: border-box; }
 .scanex-parts-list .scanex-pl__name { min-width: 0; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .scanex-parts-list .scanex-pl__chevron { color: var(--pl-muted); }
-.scanex-parts-list .scanex-pl__dealer[open] .scanex-pl__chevron { transform: rotate(180deg); }
+.scanex-parts-list .scanex-pl__dealer[open] > summary .scanex-pl__chevron { transform: rotate(180deg); }
 .scanex-parts-list .scanex-pl__parts { margin: 0; padding: 0 12px; list-style: none; }
 .scanex-parts-list .scanex-pl__parts > li {
   display: flex;
@@ -123,3 +123,22 @@
   font-weight: 800;
   font-variant-numeric: tabular-nums;
 }
+
+/* V28.3: DC group (tap to open dealers of the DC, then tap a dealer for its parts). */
+.scanex-parts-list .scanex-pl__dc { border-color: #a78bfa; background: #1b1f3f; }
+.scanex-parts-list .scanex-pl__dctag {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #7c3aed;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 800;
+}
+.scanex-parts-list .scanex-pl__dcname { display: grid; min-width: 0; }
+.scanex-parts-list .scanex-pl__dcname b { font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scanex-parts-list .scanex-pl__dcname small { color: var(--pl-muted); font-weight: 600; }
+.scanex-parts-list .scanex-pl__dcbody { display: grid; gap: 8px; padding: 0 10px 10px; }
+.scanex-parts-list .scanex-pl__dealer--in-dc { margin: 0; background: var(--pl-card); }
+.scanex-parts-list .scanex-pl__dealer--in-dc > summary { min-height: 60px; }
+.scanex-parts-list .scanex-pl__section { margin: 14px 0 8px; color: var(--pl-muted); font-weight: 800; }

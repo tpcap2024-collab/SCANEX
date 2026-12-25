@@ -127,18 +127,8 @@ export default function AdminCleanup({ callApi, switcher, onBack }: Props) {
         <label>ตั้งแต่<input type="date" max={newest} value={from} disabled={busy} onChange={e => { setFrom(e.target.value); resetResults() }} /></label>
         <label>ถึง<input type="date" max={newest} value={to} disabled={busy} onChange={e => { setTo(e.target.value); resetResults() }} /></label>
       </div>}
-      <p className="sx-cln__protect">ป้องกันไว้เสมอ: ข้อมูลตั้งแต่ <b>{thaiDay(bangkokDay(-MIN_DAYS))}</b> ถึงวันนี้ เพราะคนขับยังส่งของเที่ยวที่ขึ้นไว้ย้อนหลังได้ 2 วัน</p>
+      <p className="sx-cln__protect">ป้องกันข้อมูลตั้งแต่ {thaiDay(bangkokDay(-MIN_DAYS))} ถึงวันนี้</p>
       <button type="button" className="sx-adm__primary" disabled={busy} onClick={() => void loadPreview()}>{busy && !progress ? 'กำลังตรวจสอบ…' : 'ดูตัวอย่างก่อนลบ'}</button>
-    </section>
-
-    <section className="sx-adm__card sx-cln__rules">
-      <b>ระบบจะทำอย่างไร</b>
-      <ul>
-        <li>ส่งออกข้อมูลเป็นไฟล์ CSV รายวันลง Drive ก่อน แล้วอ่านกลับมาตรวจ ถ้าวันไหนส่งออกไม่สำเร็จ วันนั้นจะไม่ถูกลบ</li>
-        <li>ไม่ลบแต้ม ผู้ใช้ รายชื่อ Dealer / DC และพิกัด</li>
-        <li>รูปเควสของวันที่ลบจะย้ายไปถังขยะของ Drive กู้คืนได้ภายใน 30 วัน</li>
-        <li>บันทึกผู้สั่งลบลงชีต ADMIN_AUDIT และ CLEANUP_LOG</li>
-      </ul>
     </section>
 
     {progress && <section className="sx-adm__card sx-cln__progress" role="status" aria-live="polite">
@@ -192,8 +182,7 @@ export default function AdminCleanup({ callApi, switcher, onBack }: Props) {
         <p>{preview.range?.from ? `${thaiDay(preview.range.from)} – ` : 'ตั้งแต่ต้น – '}{thaiDay(preview.range?.to ?? '')}</p>
         <p>{n(found)} แถว · {n(preview.days?.length ?? 0)} วัน · {n(preview.photos ?? 0)} รูปเควส</p>
         {(preview.unclosed ?? 0) > 0 && <p className="sx-cln__warn">⚠ รวม {n(preview.unclosed ?? 0)} เที่ยวที่ยังไม่จบ</p>}
-        <p>ลบแล้วกู้จากไฟล์ CSV ใน Drive เท่านั้น พิมพ์คำว่า <b>ลบ</b> เพื่อยืนยัน</p>
-        <input className="sx-cln__type" value={typed} onChange={e => setTyped(e.target.value)} autoComplete="off" aria-label="พิมพ์คำว่า ลบ" placeholder="ลบ" />
+        <input className="sx-cln__type" value={typed} onChange={e => setTyped(e.target.value)} autoComplete="off" aria-label="พิมพ์คำว่า ลบ เพื่อยืนยัน" placeholder="พิมพ์ ลบ" />
         <div className="sx-adm__row">
           <button type="button" data-scanex-back="modal" className="sx-adm__ghost" onClick={() => setConfirmOpen(false)}>ยกเลิก</button>
           <button type="button" className="sx-adm__danger" disabled={typed.trim() !== 'ลบ'} onClick={() => void runDelete()}>ลบ</button>

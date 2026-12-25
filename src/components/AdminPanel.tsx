@@ -148,6 +148,18 @@ export default function AdminPanel({ token, theme, onBack, onExpired }: { token:
     setForm(u); setTab('info'); resetPoints(); setDetail(emptyDetail); setScreen('user')
     void run(() => loadDetail(u.employeeId))
   }
+  const pasteTarget = useRef<{ ok: boolean; open: (f: File) => void; pick: (data: DataTransfer | null) => File | null }>({ ok: false, open: () => undefined, pick: () => null })
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const t = pasteTarget.current
+      if (!t.ok) return
+      const file = t.pick(e.clipboardData)
+      if (!file) return                       // plain text / nothing: the browser handles it as usual
+      e.preventDefault(); t.open(file)
+    }
+    document.addEventListener('paste', onPaste)
+    return () => document.removeEventListener('paste', onPaste)
+  }, [])
   function openAdd() { setForm(blank); setPassword(''); setShowPw(false); setScreen('add') }
   function toList() { setScreen('list'); setForm(blank); setPassword(''); resetPoints() }
 
@@ -155,11 +167,35 @@ export default function AdminPanel({ token, theme, onBack, onExpired }: { token:
     const f = e.target.files?.[0]; e.target.value = ''
     setPhotoMenu(false)
     if (!f) return
+    openImageFile(f)
+  }
+  // V28.9: one entry for the file picker, the camera and Ctrl+V / paste button.
+  function openImageFile(f: File) {
     if (!f.type.startsWith('image/')) { setMsg({ text: 'กรุณาเลือกไฟล์รูปภาพ', ok: false }); return }
+    if (f.size > 15 * 1024 * 1024) { setMsg({ text: 'รูปใหญ่เกินไป (เกิน 15 MB)', ok: false }); return }
+    if (crop) URL.revokeObjectURL(crop.url)
     const url = URL.createObjectURL(f), img = new Image()
     img.onload = () => setCrop({ url, w: img.naturalWidth, h: img.naturalHeight, zoom: 1, x: 0, y: 0 })
     img.onerror = () => { URL.revokeObjectURL(url); setMsg({ text: 'เปิดรูปนี้ไม่ได้ ลองรูปอื่น', ok: false }) }
     img.src = url
+  }
+  const imageFromClipboard = (data: DataTransfer | null) => {
+    const item = [...(data?.items ?? [])].find(i => i.kind === 'file' && i.type.startsWith('image/'))
+    return item?.getAsFile() ?? [...(data?.files ?? [])].find(f => f.type.startsWith('image/')) ?? null
+  }
+  // Paste button (works where Ctrl+V is not available). The browser may ask for clipboard permission.
+  async function pasteFromClipboard() {
+    setPhotoMenu(false)
+    try {
+      if (!navigator.clipboard?.read) throw new Error('unsupported')
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find(t => t.startsWith('image/'))
+        if (type) { const blob = await item.getType(type); openImageFile(new File([blob], 'clipboard', { type })); return }
+      }
+      setMsg({ text: 'ไม่พบรูปในคลิปบอร์ด ลองคัดลอกรูปใหม่', ok: false })
+    } catch {
+      setMsg({ text: 'อ่านคลิปบอร์ดไม่ได้ ให้กด Ctrl+V ในหน้านี้แทน', ok: false })
+    }
   }
   function closeCrop() { if (crop) URL.revokeObjectURL(crop.url); setCrop(null) }
   function setZoom(z: number) {
@@ -240,6 +276,8 @@ export default function AdminPanel({ token, theme, onBack, onExpired }: { token:
   const counts = { all: users.length, active: users.filter(u => u.active).length, off: users.filter(u => !u.active).length }
   const editingAdmin = screen === 'user' && form.role === 'ADMIN'
   const restoring = detail.adjustments.find(x => x.id === reference)
+  // Ctrl+V is active only on a driver's user screen, while no other dialog is open.
+  pasteTarget.current = { ok: section === 'users' && screen === 'user' && form.role === 'DRIVER' && !busy && !confirm && !crop && allowed, open: openImageFile, pick: imageFromClipboard }
 
   // V27.3: top-level switch between Users and Geofence (shown on list screens only).
   const switcher = <div className="sx-adm__tabs sx-adm__section" role="tablist" aria-label="เมนู Admin">
@@ -381,6 +419,8 @@ export default function AdminPanel({ token, theme, onBack, onExpired }: { token:
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></svg>ถ่ายรูป</button>
         <button type="button" className="sx-adm__menu" onClick={() => fileRef.current?.click()}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M4 16l5-5 4 4 3-3 4 4" /></svg>เลือกจากคลังภาพ</button>
+        <button type="button" className="sx-adm__menu" onClick={() => void pasteFromClipboard()}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="12" height="16" rx="2" /><path d="M9 5V3h6v2M9 11h6M9 15h6" /></svg>วางรูปจากคลิปบอร์ด (Ctrl+V)</button>
         {pics[form.employeeId] && <button type="button" className="sx-adm__menu is-bad" onClick={clearPhoto}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" /></svg>ลบรูป</button>}
         <button type="button" data-scanex-back="modal" className="sx-adm__ghost" onClick={() => setPhotoMenu(false)}>ยกเลิก</button>
